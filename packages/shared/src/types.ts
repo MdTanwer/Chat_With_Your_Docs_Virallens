@@ -422,6 +422,9 @@ export interface ChatPaneProps {
   selectedDocIds: string[];
   streaming: boolean;
   streamError: string | null;
+  loadingMessages?: boolean;
+  creatingConversation?: boolean;
+  deletingConversation?: boolean;
   messagesToday: number;
   messagesDailyLimit: number;
   onSelectConversation: (id: string) => void;
@@ -468,4 +471,27 @@ export interface UploadModalProps {
   targetDocument?: DocumentSummaryItem | null;
   onClose: () => void;
   onUploaded: (document: DocumentSummaryItem) => void;
+}
+
+export interface WorkspaceHeaderProps {
+  userEmail: string;
+  loggingOut: boolean;
+  error: string | null;
+  onLogout: () => Promise<void>;
+  onDismissError: () => void;
+}
+
+export interface UseDocumentsOptions {
+  enabled: boolean;
+  onError: (message: string) => void;
+  onClearError: () => void;
+  onAfterDelete?: () => Promise<void>;
+}
+
+export interface UseConversationsOptions {
+  enabled: boolean;
+  onError: (message: string) => void;
+  onClearError: () => void;
+  onClearCitation: () => void;
+  onStreamDone?: () => void;
 }

@@ -23,6 +23,7 @@ import {
 import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { Modal } from '@/components/ui/Modal';
 
 export type { ChatPaneProps };
 
@@ -42,6 +43,9 @@ export function ChatPane({
   selectedDocIds,
   streaming,
   streamError,
+  loadingMessages = false,
+  creatingConversation = false,
+  deletingConversation = false,
   messagesToday,
   messagesDailyLimit,
   onSelectConversation,
@@ -53,8 +57,11 @@ export function ChatPane({
 }: ChatPaneProps) {
   const [question, setQuestion] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingLocal, setDeletingLocal] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isDeleting = deletingConversation || deletingLocal;
 
   const hasReadyDocs = readyDocuments.length > 0;
   const atMessageQuota = messagesToday >= messagesDailyLimit;
@@ -89,6 +96,19 @@ export function ChatPane({
     }
   }
 
+  async function handleConfirmDeleteConversation() {
+    if (!activeConversationId) return;
+    setDeletingLocal(true);
+    try {
+      await onDeleteConversation(activeConversationId);
+      setConfirmDeleteOpen(false);
+    } catch {
+      // Error surfaced by workspace banner
+    } finally {
+      setDeletingLocal(false);
+    }
+  }
+
   async function submitQuestion() {
     const trimmed = question.trim();
     if (!trimmed || streaming || !hasReadyDocs || atMessageQuota) return;
@@ -117,8 +137,14 @@ export function ChatPane({
             <select
               aria-label="Active conversation"
               value={activeConversationId ?? ''}
+              disabled={
+                streaming ||
+                conversations.length === 0 ||
+                loadingMessages ||
+                isDeleting
+              }
               onChange={(e) => onSelectConversation(e.target.value)}
-              className="h-8 max-w-52 appearance-none rounded-lg border border-slate-200 bg-slate-50/70 pr-7 pl-8 text-xs font-medium text-slate-800 transition hover:border-slate-300 focus:border-[#5046E5] focus:bg-white focus:outline-none"
+              className="h-8 max-w-52 appearance-none rounded-lg border border-slate-200 bg-slate-50/70 pr-7 pl-8 text-xs font-medium text-slate-800 transition hover:border-slate-300 focus:border-[#5046E5] focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
             >
               {conversations.length === 0 ? (
                 <option value="">New Chat</option>
@@ -137,11 +163,12 @@ export function ChatPane({
             type="button"
             variant="secondary"
             size="sm"
-            disabled={streaming}
+            loading={creatingConversation}
+            disabled={streaming || isDeleting}
             onClick={() => void onNewConversation()}
             className="h-8 px-2.5"
           >
-            <PlusIcon className="h-3.5 w-3.5" />
+            {!creatingConversation && <PlusIcon className="h-3.5 w-3.5" />}
             <span>New chat</span>
           </Button>
 
@@ -150,8 +177,8 @@ export function ChatPane({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={streaming}
-              onClick={() => void onDeleteConversation(activeConversationId)}
+              disabled={streaming || creatingConversation || isDeleting}
+              onClick={() => setConfirmDeleteOpen(true)}
               className="h-8 px-2.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
             >
               <TrashIcon className="h-3.5 w-3.5" />
@@ -189,7 +216,23 @@ export function ChatPane({
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        {messages.length === 0 ? (
+        {loadingMessages ? (
+          <div
+            className="mx-auto max-w-3xl space-y-5"
+            aria-label="Loading messages"
+          >
+            <div className="flex justify-end">
+              <div className="h-11 w-56 animate-pulse rounded-2xl rounded-br-sm bg-indigo-100/80" />
+            </div>
+            <div className="flex items-start gap-3">
+              <div className="h-7 w-7 shrink-0 animate-pulse rounded-lg bg-indigo-100" />
+              <div className="flex-1 space-y-2.5 rounded-2xl rounded-tl-sm border border-slate-200/80 bg-white p-4">
+                <div className="h-3 w-3/4 animate-pulse rounded bg-slate-200" />
+                <div className="h-3 w-1/2 animate-pulse rounded bg-slate-200/80" />
+              </div>
+            </div>
+          </div>
+        ) : messages.length === 0 ? (
           <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-8 text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-50 to-indigo-100/80 text-[#5046E5] ring-1 ring-indigo-200/70">
               <SparklesIcon className="h-6 w-6" />
@@ -418,6 +461,37 @@ export function ChatPane({
           </div>
         </form>
       </div>
+
+      <Modal
+        open={confirmDeleteOpen}
+        title="Delete conversation"
+        onClose={isDeleting ? () => {} : () => setConfirmDeleteOpen(false)}
+      >
+        <p className="text-sm leading-6 text-slate-600">
+          This conversation and all of its messages and citation history will be
+          permanently deleted. Your uploaded PDFs will not be affected.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={isDeleting}
+            onClick={() => setConfirmDeleteOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={isDeleting}
+            onClick={() => void handleConfirmDeleteConversation()}
+          >
+            Delete conversation
+          </Button>
+        </div>
+      </Modal>
     </section>
   );
 }
