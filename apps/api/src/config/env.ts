@@ -41,6 +41,12 @@ const EnvSchema = z.object({
     .min(1_000)
     .default(15 * 60 * 1000),
   UPLOAD_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
+  CHAT_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .default(60 * 1000),
+  CHAT_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
   MAX_VERSIONS_PER_DOCUMENT: z.coerce.number().int().min(1).max(100).default(20),
   ARGON2_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
   HEALTH_CHECK_TIMEOUT_MS: z.coerce.number().int().min(200).default(2_000),
@@ -57,6 +63,8 @@ const EnvSchema = z.object({
   DISCOVERY_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.1),
   DISCOVERY_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(90_000),
   DISCOVERY_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(0),
+  REWRITE_MAX_TOKENS: z.coerce.number().int().min(32).max(512).default(120),
+  REWRITE_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(15_000),
   EMBEDDING_MODEL: z.string().min(1).default('Xenova/bge-base-en-v1.5'),
   EMBEDDING_DIMENSIONS: z.coerce.number().int().min(64).default(768),
   RERANKER_MODEL: z.string().min(1).default('Xenova/bge-reranker-base'),

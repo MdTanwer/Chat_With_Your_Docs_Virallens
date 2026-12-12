@@ -4,6 +4,7 @@ import type {
   CitationItem,
   ConversationRow,
   ConversationSummary,
+  ConversationTurn,
   CreateMessageParams,
   MessageRow,
 } from '@repo/shared';
@@ -128,7 +129,7 @@ export async function getConversationMessages(
          citations, created_at
        FROM messages
        WHERE conversation_id = $1 AND user_id = $2
-       ORDER BY created_at ASC, id ASC`,
+       ORDER BY created_at ASC, CASE WHEN role = 'assistant' THEN 1 ELSE 0 END ASC, id ASC`,
       [conversationId, userId]
     );
     return rows.map(toChatMessage);
@@ -159,11 +160,11 @@ export async function insertConversationMessage(
     `INSERT INTO messages (
        conversation_id, user_id, role, content, abstained, source_deleted,
        unverified, contradicts_source, verification_reason, is_auto_summary,
-       cited_document_ids, citations
+       cited_document_ids, citations, created_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6,
        $7, $8, $9, $10,
-       $11::uuid[], $12::jsonb
+       $11::uuid[], $12::jsonb, clock_timestamp()
      )
      RETURNING
        id, conversation_id, role, content, abstained, source_deleted,
@@ -216,4 +217,47 @@ export async function touchConversation(
      WHERE id = $1 AND user_id = $2`,
     [conversationId, userId]
   );
+}
+
+/**
+ * Fetches recent conversation turns strictly excluding messages tied to deleted sources
+ * (`source_deleted = FALSE`), returned in chronological order for follow-up rewriting.
+ */
+export async function getRecentActiveConversationTurns(
+  client: PoolClient,
+  userId: string,
+  conversationId: string,
+  limit = 6
+): Promise<ConversationTurn[]> {
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
+  const { rows } = await client.query<{
+    role: 'user' | 'assistant';
+    content: string;
+  }>(
+    `SELECT role, content
+     FROM messages
+     WHERE conversation_id = $1
+       AND user_id = $2
+       AND source_deleted = FALSE
+     ORDER BY created_at DESC, CASE WHEN role = 'assistant' THEN 1 ELSE 0 END DESC, id DESC
+     LIMIT $3`,
+    [conversationId, userId, safeLimit]
+  );
+  return rows.reverse();
+}
+
+/** Increments today's daily message counter for the tenant and returns the updated count. */
+export async function incrementDailyMessageUsage(
+  client: PoolClient,
+  userId: string
+): Promise<number> {
+  const { rows } = await client.query<{ message_count: number }>(
+    `INSERT INTO daily_usage (user_id, usage_date, message_count)
+     VALUES ($1, CURRENT_DATE, 1)
+     ON CONFLICT (user_id, usage_date)
+     DO UPDATE SET message_count = daily_usage.message_count + 1
+     RETURNING message_count`,
+    [userId]
+  );
+  return rows[0]?.message_count ?? 1;
 }

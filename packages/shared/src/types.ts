@@ -601,3 +601,29 @@ export interface FtsSearchParams {
   limit: number;
   documentIds?: string[];
 }
+
+// --- RAG, Citation Verification & Chat Streaming Types ---
+
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface UnitVerificationResult {
+  text: string;
+  citedIndices: number[];
+  unverified: boolean;
+  contradictsSource: boolean;
+  reason: string | null;
+}
+
+export interface RagTurnResult {
+  content: string;
+  citations: CitationItem[];
+  citedDocumentIds: string[];
+  abstained: boolean;
+  unverified: boolean;
+  contradictsSource: boolean;
+  verificationReason: string | null;
+  isAutoSummary: boolean;
+}

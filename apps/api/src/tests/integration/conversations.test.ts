@@ -7,6 +7,8 @@ import { runMigrations } from '../../db/migrate.ts';
 import { closePools } from '../../db/pool.ts';
 import { withTenantDb } from '../../db/tenant.ts';
 import {
+  getRecentActiveConversationTurns,
+  incrementDailyMessageUsage,
   insertConversationMessage,
   touchConversation,
 } from '../../repositories/conversation.ts';
@@ -239,5 +241,51 @@ describe('/api/conversations integration', () => {
       .set('Origin', ALLOWED_ORIGIN)
       .set('Cookie', cookiesA);
     expect(repeatDelete.status).toBe(404);
+  });
+
+  it('filters source_deleted turns from active history and increments daily_usage safely', async () => {
+    const createRes = await request(app)
+      .post('/api/conversations')
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Cookie', cookiesA)
+      .send({});
+    expect(createRes.status).toBe(201);
+    const convId = createRes.body.conversation.id as string;
+
+    const history = await withTenantDb(userAId, async (client) => {
+      await insertConversationMessage(client, {
+        conversationId: convId,
+        userId: userAId,
+        role: 'user',
+        content: 'First live question',
+      });
+      await insertConversationMessage(client, {
+        conversationId: convId,
+        userId: userAId,
+        role: 'assistant',
+        content: '[Answer removed because a source document was deleted]',
+        sourceDeleted: true,
+      });
+      await insertConversationMessage(client, {
+        conversationId: convId,
+        userId: userAId,
+        role: 'assistant',
+        content: 'Second live answer',
+      });
+
+      return getRecentActiveConversationTurns(client, userAId, convId, 6);
+    });
+
+    expect(history).toEqual([
+      { role: 'user', content: 'First live question' },
+      { role: 'assistant', content: 'Second live answer' },
+    ]);
+
+    const usageCounts = await withTenantDb(userAId, async (client) => {
+      const first = await incrementDailyMessageUsage(client, userAId);
+      const second = await incrementDailyMessageUsage(client, userAId);
+      return [first, second];
+    });
+    expect(usageCounts[1]).toBe(usageCounts[0]! + 1);
   });
 });

@@ -11,6 +11,8 @@ const { mockEnv, mockLogger, mockFindActiveUserBySessionHash } = vi.hoisted(() =
     AUTH_RATE_LIMIT_MAX: 2,
     UPLOAD_RATE_LIMIT_WINDOW_MS: 60_000,
     UPLOAD_RATE_LIMIT_MAX: 2,
+    CHAT_RATE_LIMIT_WINDOW_MS: 60_000,
+    CHAT_RATE_LIMIT_MAX: 2,
   },
   mockLogger: {
     info: vi.fn(),
@@ -34,6 +36,7 @@ import { originCheck } from '../../middleware/originCheck.ts';
 import {
   authEmailRateLimiter,
   authRateLimiter,
+  chatRateLimiter,
   uploadRateLimiter,
 } from '../../middleware/rateLimit.ts';
 import { requireAuth, SESSION_COOKIE_NAME } from '../../middleware/sessionAuth.ts';
@@ -308,6 +311,36 @@ describe('middleware unit tests', () => {
       expect(u2.status).toBe(200);
       expect(u3.status).toBe(429);
       expect(u3.body.code).toBe('RATE_LIMITED');
+    });
+
+    it('chatRateLimiter keys per user ID, isolates tenants, and returns 429 RATE_LIMITED when exceeded', async () => {
+      const app = express();
+      app.use((req, _res, next) => {
+        const headerUser = req.header('x-test-user') ?? 'chat-user-1';
+        req.user = {
+          id: headerUser,
+          email: `${headerUser}@example.com`,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        next();
+      });
+      app.post('/chat', chatRateLimiter, (_req, res) =>
+        res.status(200).json({ ok: true })
+      );
+      app.use(errorHandler);
+
+      const c1 = await request(app).post('/chat').set('x-test-user', 'chat-user-1');
+      const c2 = await request(app).post('/chat').set('x-test-user', 'chat-user-1');
+      const c3 = await request(app).post('/chat').set('x-test-user', 'chat-user-1');
+      const otherUser = await request(app)
+        .post('/chat')
+        .set('x-test-user', 'chat-user-2');
+
+      expect(c1.status).toBe(200);
+      expect(c2.status).toBe(200);
+      expect(c3.status).toBe(429);
+      expect(c3.body.code).toBe('RATE_LIMITED');
+      expect(otherUser.status).toBe(200);
     });
   });
 

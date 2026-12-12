@@ -55,3 +55,21 @@ export const uploadRateLimiter = rateLimit({
     );
   },
 });
+
+/** Per-user rate limiter for chat streaming endpoints. */
+export const chatRateLimiter = rateLimit({
+  windowMs: env.CHAT_RATE_LIMIT_WINDOW_MS,
+  max: env.CHAT_RATE_LIMIT_MAX,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) =>
+    req.user?.id ? `user:${req.user.id}` : `ip:${normalizeIp(req.ip)}`,
+  handler: (_req, _res, next) => {
+    next(
+      AppError.tooManyRequests(
+        'Too many chat requests. Please wait a moment and try again.',
+        'RATE_LIMITED'
+      )
+    );
+  },
+});

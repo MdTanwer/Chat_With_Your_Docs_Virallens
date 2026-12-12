@@ -50,3 +50,23 @@ export const CreateConversationSchema = z.object({
 });
 
 export type CreateConversationInput = z.infer<typeof CreateConversationSchema>;
+
+export const MAX_QUESTION_CHARS = 2000;
+export const MAX_CHAT_DOCUMENT_IDS = 50;
+
+export const ChatRequestSchema = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(1, 'Question is required')
+    .max(
+      MAX_QUESTION_CHARS,
+      `Question must be at most ${MAX_QUESTION_CHARS} characters`
+    ),
+  documentIds: z
+    .array(z.string().uuid('Invalid document ID'))
+    .max(MAX_CHAT_DOCUMENT_IDS)
+    .optional(),
+});
+
+export type ChatRequestInput = z.infer<typeof ChatRequestSchema>;
