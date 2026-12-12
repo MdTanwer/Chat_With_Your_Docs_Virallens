@@ -64,6 +64,14 @@ const EnvSchema = z.object({
   RERANKER_MAX_TOKENS: z.coerce.number().int().min(64).max(512).default(512),
   RERANK_ABSTENTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.35),
   COSINE_ABSTENTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.45),
+  MAX_CONTEXT_CHUNKS: z.coerce.number().int().min(1).max(20).default(6),
+  HYBRID_VECTOR_LIMIT: z.coerce.number().int().min(5).max(100).default(30),
+  HYBRID_FTS_LIMIT: z.coerce.number().int().min(5).max(100).default(30),
+  HYBRID_RRF_K: z.coerce.number().int().min(1).max(200).default(60),
+  HNSW_ITERATIVE_SCAN: z
+    .enum(['strict_order', 'relaxed_order'])
+    .default('strict_order'),
+  HNSW_MAX_SCAN_TUPLES: z.coerce.number().int().min(100).max(200_000).default(20_000),
   NLI_MODEL_ID: z.string().min(1).default('Xenova/nli-deberta-v3-small'),
   NLI_ENTAILMENT_THRESHOLD: z.coerce.number().min(0).max(1).default(0.5),
   NLI_CONTRADICTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.5),

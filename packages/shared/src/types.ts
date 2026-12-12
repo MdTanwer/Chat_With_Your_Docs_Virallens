@@ -380,10 +380,10 @@ export type OnnxWorkerRequest =
   | { id: number; task: 'embed'; texts: string[] }
   | { id: number; task: 'rerank'; query: string; passages: string[] }
   | {
-      id: number;
-      task: 'nli';
-      pairs: Array<{ premise: string; hypothesis: string }>;
-    };
+    id: number;
+    task: 'nli';
+    pairs: Array<{ premise: string; hypothesis: string }>;
+  };
 
 // --- Chat Streaming & Frontend Feature Component Types ---
 
@@ -494,4 +494,110 @@ export interface UseConversationsOptions {
   onClearError: () => void;
   onClearCitation: () => void;
   onStreamDone?: () => void;
+}
+
+// --- Hybrid Retrieval & Summary Routing Types ---
+
+export interface ReadyDocumentScopeRow {
+  id: string;
+  title: string;
+  active_version_id: string;
+  summary: string | null;
+  topics: string[] | null;
+}
+
+export interface RetrievalChunkRow {
+  id: string;
+  document_id: string;
+  document_title: string;
+  version_id: string;
+  chunk_index: number;
+  page_number: number | null;
+  section_path: string | null;
+  block_type: ChunkBlockType;
+  raw_content: string;
+  contextual_content: string;
+  token_count: number;
+  injection_flagged: boolean;
+}
+
+export interface VectorCandidateRow extends RetrievalChunkRow {
+  cosine_similarity: number | string;
+}
+
+export interface FtsCandidateRow extends RetrievalChunkRow {
+  fts_rank: number | string;
+}
+
+export interface RetrievedChunkCandidate {
+  id: string;
+  documentId: string;
+  documentTitle: string;
+  versionId: string;
+  chunkIndex: number;
+  pageNumber: number | null;
+  sectionPath: string | null;
+  blockType: ChunkBlockType;
+  rawContent: string;
+  contextualContent: string;
+  tokenCount: number;
+  injectionFlagged: boolean;
+  cosineSimilarity?: number;
+  ftsRank?: number;
+  rrfScore?: number;
+}
+
+export type RankedContextChunk = RetrievedChunkCandidate & {
+  rerankScore: number;
+};
+
+export interface SummaryDocumentInfo {
+  id: string;
+  title: string;
+  activeVersionId: string;
+  summary: string | null;
+  topics: string[];
+}
+
+export type RetrievalOutcome =
+  | { kind: 'no_ready_documents' }
+  | { kind: 'single_doc_summary'; document: SummaryDocumentInfo }
+  | {
+      kind: 'multi_doc_summary_clarify';
+      documents: Array<{ id: string; title: string }>;
+    }
+  | {
+      kind: 'abstain';
+      reason: string;
+      maxRerankScore: number;
+      maxCosineSimilarity: number;
+    }
+  | {
+      kind: 'context';
+      chunks: RankedContextChunk[];
+      rerankerUsed: boolean;
+      maxRerankScore: number;
+      maxCosineSimilarity: number;
+    };
+
+export interface RetrieveContextOptions {
+  userId: string;
+  query: string;
+  documentIds?: string[];
+  useReranker?: boolean;
+  maxContextChunks?: number;
+}
+
+export interface VectorSearchParams {
+  userId: string;
+  embedding: number[];
+  limit: number;
+  documentIds?: string[];
+}
+
+export interface FtsSearchParams {
+  userId: string;
+  tsQuery: string;
+  limit: number;
+  documentIds?: string[];
 }
