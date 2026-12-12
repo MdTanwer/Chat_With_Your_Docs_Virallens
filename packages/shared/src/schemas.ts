@@ -33,3 +33,20 @@ export const SignupSchema = z.object({
 
 export type LoginInput = z.infer<typeof LoginSchema>;
 export type SignupInput = z.infer<typeof SignupSchema>;
+
+export const CONVERSATION_TITLE_MAX_LENGTH = 120;
+
+export const CreateConversationSchema = z.object({
+  title: z
+    .string()
+    .transform((value) => value.replace(/[\x00-\x1F\x7F-\x9F]/g, '').trim())
+    .refine(
+      (value) => value.length <= CONVERSATION_TITLE_MAX_LENGTH,
+      `Title must be at most ${CONVERSATION_TITLE_MAX_LENGTH} characters`
+    )
+    .transform((value) => value || 'New Chat')
+    .optional()
+    .default('New Chat'),
+});
+
+export type CreateConversationInput = z.infer<typeof CreateConversationSchema>;

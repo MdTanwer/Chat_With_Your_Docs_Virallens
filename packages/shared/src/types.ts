@@ -315,6 +315,45 @@ export interface StaleSoftDeletedDocument {
   userId: string;
 }
 
+// --- Conversation & Message Repository Types ---
+
+export interface ConversationRow {
+  id: string;
+  title: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface MessageRow {
+  id: string;
+  conversation_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  abstained: boolean;
+  source_deleted: boolean;
+  unverified: boolean;
+  contradicts_source: boolean;
+  verification_reason: string | null;
+  is_auto_summary: boolean;
+  citations: CitationItem[] | unknown;
+  created_at: Date;
+}
+
+export interface CreateMessageParams {
+  conversationId: string;
+  userId: string;
+  role: 'user' | 'assistant';
+  content: string;
+  abstained?: boolean;
+  sourceDeleted?: boolean;
+  unverified?: boolean;
+  contradictsSource?: boolean;
+  verificationReason?: string | null;
+  isAutoSummary?: boolean;
+  citedDocumentIds?: string[];
+  citations?: CitationItem[];
+}
+
 // --- ONNX Worker & Pool Types ---
 
 export type OnnxTaskPayload =

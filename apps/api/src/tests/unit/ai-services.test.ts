@@ -5,6 +5,8 @@ const {
   mockQuery,
   mockRunEmbed,
   mockRunRerank,
+  mockFitPassageToRerankerLimit,
+  mockCountBgeTokens,
   mockCreateCompletion,
   mockOpenAIConstructor,
   mockGetIdTokenClient,
@@ -26,6 +28,8 @@ const {
   mockQuery: vi.fn(),
   mockRunEmbed: vi.fn(),
   mockRunRerank: vi.fn(),
+  mockFitPassageToRerankerLimit: vi.fn(),
+  mockCountBgeTokens: vi.fn(),
   mockCreateCompletion: vi.fn(),
   mockOpenAIConstructor: vi.fn(),
   mockGetIdTokenClient: vi.fn(),
@@ -41,8 +45,8 @@ vi.mock('../../services/onnx-pool.ts', () => ({
   runNli: vi.fn(),
 }));
 vi.mock('../../services/tokenizer.ts', () => ({
-  fitPassageToRerankerLimit: vi.fn(async (_q: string, p: string) => p),
-  countBgeTokens: vi.fn(async (t: string) => t.split(/\s+/).length),
+  fitPassageToRerankerLimit: mockFitPassageToRerankerLimit,
+  countBgeTokens: mockCountBgeTokens,
 }));
 vi.mock('openai', () => ({
   default: class MockOpenAI {
@@ -69,11 +73,20 @@ import { rerankChunks, shouldAbstain } from '../../services/reranker.ts';
 
 describe('AI services unit tests', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    mockFitPassageToRerankerLimit.mockImplementation(
+      async (_q: string, p: string) => p
+    );
+    mockCountBgeTokens.mockImplementation(
+      async (t: string) => t.split(/\s+/).length
+    );
     mockEnv.LLM_AUTH_MODE = 'api-key';
     mockEnv.LLM_BASE_URL = 'http://127.0.0.1:11434/v1';
     mockEnv.LLM_API_KEY = 'ollama';
     mockEnv.LLM_MODEL = 'qwen2.5:1.5b';
+    mockEnv.LLM_TIMEOUT_MS = 120_000;
+    mockEnv.LLM_MAX_TOKENS = 1024;
   });
 
   describe('embeddings.ts', () => {
@@ -115,6 +128,46 @@ describe('AI services unit tests', () => {
       await expect(assertEmbeddingModelConsistency()).rejects.toThrow(
         'Embedding model mismatch in DB'
       );
+    });
+
+    it('embedDocumentChunks short-circuits [] and batches >8 chunks with onProgress callbacks', async () => {
+      expect(await embedDocumentChunks([])).toEqual([]);
+      expect(mockRunEmbed).not.toHaveBeenCalled();
+
+      // <= 8 chunks with callback: single runEmbed call
+      const smallVecs = Array.from({ length: 3 }, (_, i) => new Array(768).fill(i));
+      mockRunEmbed.mockResolvedValueOnce(smallVecs);
+      const smallProgress = vi.fn();
+      expect(await embedDocumentChunks(['a', 'b', 'c'], smallProgress)).toEqual(
+        smallVecs
+      );
+      expect(mockRunEmbed).toHaveBeenCalledTimes(1);
+      expect(smallProgress).toHaveBeenCalledWith(3, 3);
+
+      // 18 chunks -> batches of 8, 8, 2
+      mockRunEmbed.mockClear();
+      const texts = Array.from({ length: 18 }, (_, i) => `chunk-${i}`);
+      const makeVecs = (n: number, offset: number) =>
+        Array.from({ length: n }, (_, i) => new Array(768).fill(offset + i));
+      mockRunEmbed
+        .mockResolvedValueOnce(makeVecs(8, 0))
+        .mockResolvedValueOnce(makeVecs(8, 8))
+        .mockResolvedValueOnce(makeVecs(2, 16));
+
+      const progressCalls: Array<[number, number]> = [];
+      const result = await embedDocumentChunks(texts, (done, total) => {
+        progressCalls.push([done, total]);
+      });
+
+      expect(mockRunEmbed).toHaveBeenCalledTimes(3);
+      expect(result).toHaveLength(18);
+      expect(result[0]?.[0]).toBe(0);
+      expect(result[17]?.[0]).toBe(17);
+      expect(progressCalls).toEqual([
+        [8, 18],
+        [16, 18],
+        [18, 18],
+      ]);
     });
   });
 
@@ -178,6 +231,34 @@ describe('AI services unit tests', () => {
       expect(
         shouldAbstain([{ rerankScore: 0.2, cosineSimilarity: 0.6 }])
       ).toBe(false);
+      // Exact threshold boundaries (0.35 rerank, 0.45 cosine) do NOT abstain
+      expect(
+        shouldAbstain([{ rerankScore: 0.35, cosineSimilarity: 0.0 }])
+      ).toBe(false);
+      expect(
+        shouldAbstain([{ rerankScore: 0.0, cosineSimilarity: 0.45 }])
+      ).toBe(false);
+      expect(
+        shouldAbstain([{ rerankScore: 0.349 }])
+      ).toBe(true);
+    });
+
+    it('rerankChunks short-circuits [], forwards truncated passages, and rejects Infinity scores', async () => {
+      expect(await rerankChunks('query', [])).toEqual([]);
+      expect(mockFitPassageToRerankerLimit).not.toHaveBeenCalled();
+      expect(mockRunRerank).not.toHaveBeenCalled();
+
+      mockFitPassageToRerankerLimit.mockResolvedValueOnce('truncated passage');
+      mockRunRerank.mockResolvedValueOnce([0.77]);
+      const ranked = await rerankChunks('query', [{ content: 'very long passage' }]);
+      expect(mockRunRerank).toHaveBeenCalledWith('query', ['truncated passage']);
+      expect(ranked[0]?.rerankScore).toBe(0.77);
+
+      mockFitPassageToRerankerLimit.mockResolvedValueOnce('p');
+      mockRunRerank.mockResolvedValueOnce([Number.POSITIVE_INFINITY]);
+      await expect(rerankChunks('query', [{ content: 'p' }])).rejects.toThrow(
+        'Invalid reranker score at index 0'
+      );
     });
   });
 
@@ -241,6 +322,75 @@ describe('AI services unit tests', () => {
           extra_body: { chat_template_kwargs: { enable_thinking: false } },
         }),
         expect.any(Object)
+      );
+    });
+
+    it('forwards custom LlmCallOptions (timeoutMs, maxRetries, jsonMode, signal), omits Qwen extra_body for non-Qwen models, and skips empty stream deltas', async () => {
+      mockEnv.LLM_MODEL = 'llama3.2:3b';
+      const controller = new AbortController();
+      mockCreateCompletion.mockResolvedValueOnce({
+        choices: [{ message: { content: '{"ok":true}' } }],
+      });
+
+      const jsonOut = await generateCompletion(
+        [{ role: 'user', content: 'JSON?' }],
+        {
+          maxTokens: 250,
+          temperature: 0.1,
+          timeoutMs: 30_000,
+          maxRetries: 0,
+          jsonMode: true,
+          signal: controller.signal,
+        }
+      );
+
+      expect(jsonOut).toBe('{"ok":true}');
+      expect(mockOpenAIConstructor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeout: 30_000,
+          maxRetries: 0,
+        })
+      );
+      const createPayload = mockCreateCompletion.mock.calls[0]?.[0] as Record<
+        string,
+        unknown
+      >;
+      expect(createPayload.response_format).toEqual({ type: 'json_object' });
+      expect(createPayload.max_tokens).toBe(250);
+      expect(createPayload.temperature).toBe(0.1);
+      expect(createPayload.extra_body).toBeUndefined();
+      expect(mockCreateCompletion.mock.calls[0]?.[1]).toEqual({
+        signal: controller.signal,
+      });
+
+      // Stream filters out empty / null delta chunks
+      mockCreateCompletion.mockResolvedValueOnce(
+        (async function* () {
+          yield { choices: [{ delta: { content: '' } }] };
+          yield { choices: [{ delta: { content: null } }] };
+          yield { choices: [{ delta: { content: 'clean' } }] };
+        })()
+      );
+      const streamed: string[] = [];
+      for await (const part of streamCompletion([
+        { role: 'user', content: 'hi' },
+      ])) {
+        streamed.push(part);
+      }
+      expect(streamed).toEqual(['clean']);
+    });
+
+    it('throws when gcp-iam auth fails to return a Bearer OIDC token', async () => {
+      mockEnv.LLM_AUTH_MODE = 'gcp-iam';
+      mockEnv.LLM_BASE_URL = 'https://chatdocs-vllm-abc.a.run.app/v1';
+      mockGetIdTokenClient.mockResolvedValueOnce({
+        getRequestHeaders: async () => new Headers(),
+      });
+
+      await expect(
+        generateCompletion([{ role: 'user', content: 'Hi' }])
+      ).rejects.toThrow(
+        'Failed to obtain GCP IAM OIDC token for Cloud Run vLLM'
       );
     });
   });
