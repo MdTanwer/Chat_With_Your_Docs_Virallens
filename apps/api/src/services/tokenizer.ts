@@ -5,6 +5,7 @@ type TokenizerInstance = Awaited<ReturnType<typeof AutoTokenizer.from_pretrained
 
 let bgeTokenizerPromise: Promise<TokenizerInstance> | undefined;
 let rerankerTokenizerPromise: Promise<TokenizerInstance> | undefined;
+let nliTokenizerPromise: Promise<TokenizerInstance> | undefined;
 
 function loadTokenizer(modelId: string): Promise<TokenizerInstance> {
   if (env.HF_CACHE_DIR) {
@@ -35,6 +36,17 @@ export function getRerankerTokenizer(): Promise<TokenizerInstance> {
     );
   }
   return rerankerTokenizerPromise;
+}
+
+/** Lazily loads and caches the NLI cross-encoder tokenizer (Xenova/nli-deberta-v3-small). */
+export function getNliTokenizer(): Promise<TokenizerInstance> {
+  if (!nliTokenizerPromise) {
+    nliTokenizerPromise = loadTokenizer(env.NLI_MODEL_ID).catch((err) => {
+      nliTokenizerPromise = undefined;
+      throw err;
+    });
+  }
+  return nliTokenizerPromise;
 }
 
 /** Counts exact WordPiece tokens using the configured BGE embedding tokenizer. */
@@ -75,6 +87,39 @@ export async function fitPassageToRerankerLimit(
   }
 
   return tokenizer.decode(passageTokenIds.slice(0, availableForPassage), {
+    skip_special_tokens: true,
+  });
+}
+
+const NLI_MAX_TOKENS = 512;
+const NLI_SPECIAL_TOKENS = 3; // [CLS] premise [SEP] hypothesis [SEP]
+
+/**
+ * Fits an NLI premise strictly within the DeBERTa 512-token limit alongside
+ * the hypothesis and special tokens so evidence is never silently truncated.
+ */
+export async function fitPremiseToNliLimit(
+  premise: string,
+  hypothesis: string,
+  maxTokens = NLI_MAX_TOKENS
+): Promise<string> {
+  const tokenizer = await getNliTokenizer();
+  const hypothesisIds = tokenizer.encode(hypothesis, {
+    add_special_tokens: false,
+  });
+  const availableForPremise =
+    maxTokens - hypothesisIds.length - NLI_SPECIAL_TOKENS;
+
+  if (availableForPremise <= 0) {
+    return '';
+  }
+
+  const premiseIds = tokenizer.encode(premise, { add_special_tokens: false });
+  if (premiseIds.length <= availableForPremise) {
+    return premise;
+  }
+
+  return tokenizer.decode(premiseIds.slice(0, availableForPremise), {
     skip_special_tokens: true,
   });
 }

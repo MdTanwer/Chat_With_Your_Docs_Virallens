@@ -238,4 +238,100 @@ describe('ChatPane', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
     expect(onStopStreaming).toHaveBeenCalledTimes(1);
   });
+
+  it('uses scoped starter questions, hides Copy on deleted sources, shows verification reason, and dismisses stream error', () => {
+    const onClearStreamError = vi.fn();
+    const secondDoc: DocumentSummaryItem = {
+      ...readyDoc,
+      id: 'doc-2',
+      title: 'Security Policy',
+      suggestedQuestions: ['How is SSO configured?'],
+    };
+
+    const { rerender } = render(
+      <ChatPane
+        conversations={conversations}
+        activeConversationId="conv-1"
+        messages={[]}
+        readyDocuments={[readyDoc, secondDoc]}
+        selectedDocIds={['doc-2']}
+        streaming={false}
+        streamError="Too many requests"
+        messagesToday={1}
+        messagesDailyLimit={100}
+        onSelectConversation={vi.fn()}
+        onNewConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        onSendQuestion={vi.fn()}
+        onStopStreaming={vi.fn()}
+        onInspectCitation={vi.fn()}
+        onClearStreamError={onClearStreamError}
+      />
+    );
+
+    expect(
+      screen.getByRole('button', { name: 'How is SSO configured?' })
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'What was total Q4 revenue?' })
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(onClearStreamError).toHaveBeenCalledTimes(1);
+
+    const messages: ChatMessage[] = [
+      {
+        id: 'm-del',
+        conversationId: 'conv-1',
+        role: 'assistant',
+        content: 'Source deleted.',
+        abstained: false,
+        sourceDeleted: true,
+        unverified: false,
+        citations: [],
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'm-warn',
+        conversationId: 'conv-1',
+        role: 'assistant',
+        content: 'Unverified numeric claim [1].',
+        abstained: false,
+        sourceDeleted: false,
+        unverified: true,
+        contradictsSource: false,
+        verificationReason: 'Numeric precision differs from source',
+        citations: [],
+        createdAt: '2026-01-01T00:00:01.000Z',
+      },
+    ];
+
+    rerender(
+      <ChatPane
+        conversations={conversations}
+        activeConversationId="conv-1"
+        messages={messages}
+        readyDocuments={[readyDoc, secondDoc]}
+        selectedDocIds={['doc-2']}
+        streaming={false}
+        streamError={null}
+        messagesToday={1}
+        messagesDailyLimit={100}
+        onSelectConversation={vi.fn()}
+        onNewConversation={vi.fn()}
+        onDeleteConversation={vi.fn()}
+        onSendQuestion={vi.fn()}
+        onStopStreaming={vi.fn()}
+        onInspectCitation={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Source deleted')).toBeTruthy();
+    expect(
+      screen.getByText('Numeric precision differs from source')
+    ).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Copy answer' })).toHaveLength(
+      1
+    );
+  });
 });

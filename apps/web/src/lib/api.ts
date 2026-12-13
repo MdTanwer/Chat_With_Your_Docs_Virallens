@@ -7,6 +7,7 @@ import type {
   ConversationSummary,
   DocumentDetailResponse,
   DocumentSummaryItem,
+  HealthCheckResponse,
   LoginInput,
   SignupInput,
 } from '@repo/shared';
@@ -59,6 +60,14 @@ async function requestJson<T>(config: AxiosRequestConfig): Promise<T> {
 }
 
 export const api = {
+  health: {
+    check(): Promise<HealthCheckResponse> {
+      return requestJson<HealthCheckResponse>({
+        url: '/api/health',
+        method: 'GET',
+      });
+    },
+  },
   auth: {
     login(input: LoginInput): Promise<{ user: AuthUser }> {
       return requestJson<{ user: AuthUser }>({

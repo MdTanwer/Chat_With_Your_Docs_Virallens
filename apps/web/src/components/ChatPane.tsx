@@ -7,7 +7,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import type { ChatPaneProps } from '@repo/shared';
+import { MAX_QUESTION_CHARS, type ChatPaneProps } from '@repo/shared';
 import {
   ArrowRightIcon,
   ChatBubbleIcon,
@@ -27,7 +27,6 @@ import { Modal } from '@/components/ui/Modal';
 
 export type { ChatPaneProps };
 
-const MAX_QUESTION_CHARS = 2000;
 const FALLBACK_STARTER_QUESTIONS = [
   'Summarize the key points across my documents',
   'What are the most important facts, dates, or figures?',
@@ -54,6 +53,7 @@ export function ChatPane({
   onSendQuestion,
   onStopStreaming,
   onInspectCitation,
+  onClearStreamError,
 }: ChatPaneProps) {
   const [question, setQuestion] = useState('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -65,12 +65,20 @@ export function ChatPane({
 
   const hasReadyDocs = readyDocuments.length > 0;
   const atMessageQuota = messagesToday >= messagesDailyLimit;
-  const docStarterQuestions = readyDocuments
+  const scopedReadyDocs =
+    selectedDocIds.length > 0
+      ? readyDocuments.filter((d) => selectedDocIds.includes(d.id))
+      : readyDocuments;
+  const scopedStarterQuestions = scopedReadyDocs
     .flatMap((d) => d.suggestedQuestions)
     .slice(0, 3);
+  const allDocStarterQuestions =
+    scopedStarterQuestions.length > 0
+      ? scopedStarterQuestions
+      : readyDocuments.flatMap((d) => d.suggestedQuestions).slice(0, 3);
   const starterQuestions =
-    docStarterQuestions.length > 0
-      ? docStarterQuestions
+    allDocStarterQuestions.length > 0
+      ? allDocStarterQuestions
       : FALLBACK_STARTER_QUESTIONS;
 
   useEffect(() => {
@@ -283,7 +291,7 @@ export function ChatPane({
                         msg.unverified ||
                         msg.abstained ||
                         msg.sourceDeleted) && (
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {msg.isAutoSummary && (
                             <Badge tone="indigo">
                               Auto-generated document summary
@@ -305,6 +313,12 @@ export function ChatPane({
                           {msg.sourceDeleted && (
                             <Badge tone="neutral">Source deleted</Badge>
                           )}
+                          {msg.verificationReason &&
+                            (msg.unverified || msg.contradictsSource) && (
+                              <span className="text-[11px] text-slate-500">
+                                {msg.verificationReason}
+                              </span>
+                            )}
                         </div>
                       )}
 
@@ -329,7 +343,8 @@ export function ChatPane({
                         </div>
                       )}
 
-                      {(msg.citations.length > 0 || msg.content) && (
+                      {(msg.citations.length > 0 ||
+                        (Boolean(msg.content) && !msg.sourceDeleted)) && (
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {msg.citations.length > 0 && (
@@ -361,7 +376,7 @@ export function ChatPane({
                             ))}
                           </div>
 
-                          {msg.content && (
+                          {msg.content && !msg.sourceDeleted && (
                             <button
                               type="button"
                               onClick={() =>
@@ -399,9 +414,18 @@ export function ChatPane({
         {streamError && (
           <div
             role="alert"
-            className="mx-auto mb-2.5 max-w-3xl rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700"
+            className="mx-auto mb-2.5 flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700"
           >
-            {streamError}
+            <span>{streamError}</span>
+            {onClearStreamError && (
+              <button
+                type="button"
+                onClick={onClearStreamError}
+                className="shrink-0 font-semibold text-rose-800 hover:underline"
+              >
+                Dismiss
+              </button>
+            )}
           </div>
         )}
 

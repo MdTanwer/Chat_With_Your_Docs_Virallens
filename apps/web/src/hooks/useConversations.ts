@@ -15,6 +15,7 @@ export function useConversations({
   onClearError,
   onClearCitation,
   onStreamDone,
+  onUnauthorized,
 }: UseConversationsOptions) {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
@@ -30,12 +31,14 @@ export function useConversations({
     onClearError,
     onClearCitation,
     onStreamDone,
+    onUnauthorized,
   });
   callbacksRef.current = {
     onError,
     onClearError,
     onClearCitation,
     onStreamDone,
+    onUnauthorized,
   };
 
   const {
@@ -43,6 +46,7 @@ export function useConversations({
     setMessages,
     streaming,
     error: streamError,
+    clearError: clearStreamError,
     sendMessage,
     stopStreaming,
   } = useChatStream();
@@ -118,17 +122,24 @@ export function useConversations({
     async (convId: string) => {
       if (!convId || convId === activeConversationId) return;
       callbacksRef.current.onClearError();
+      clearStreamError();
       stopStreaming();
       callbacksRef.current.onClearCitation();
       setActiveConversationId(convId);
       await loadConversationMessages(convId);
     },
-    [activeConversationId, loadConversationMessages, stopStreaming]
+    [
+      activeConversationId,
+      clearStreamError,
+      loadConversationMessages,
+      stopStreaming,
+    ]
   );
 
   const createConversation = useCallback(async () => {
     if (creatingConversation) return;
     callbacksRef.current.onClearError();
+    clearStreamError();
     stopStreaming();
     callbacksRef.current.onClearCitation();
     setCreatingConversation(true);
@@ -146,12 +157,13 @@ export function useConversations({
     } finally {
       setCreatingConversation(false);
     }
-  }, [creatingConversation, setMessages, stopStreaming]);
+  }, [clearStreamError, creatingConversation, setMessages, stopStreaming]);
 
   const deleteConversation = useCallback(
     async (convId: string) => {
       if (!convId || deletingConversation) return;
       callbacksRef.current.onClearError();
+      clearStreamError();
       stopStreaming();
       callbacksRef.current.onClearCitation();
       setDeletingConversation(true);
@@ -178,6 +190,7 @@ export function useConversations({
       }
     },
     [
+      clearStreamError,
       conversations,
       deletingConversation,
       loadConversationMessages,
@@ -189,6 +202,7 @@ export function useConversations({
   const sendQuestion = useCallback(
     async (question: string, documentIds: string[]) => {
       callbacksRef.current.onClearError();
+      clearStreamError();
       let convId = activeConversationId;
       if (!convId) {
         try {
@@ -210,13 +224,21 @@ export function useConversations({
         conversationId: convId,
         question,
         documentIds,
-        onDone: () => {
+        onDone: (payload) => {
           void refreshConversations();
-          callbacksRef.current.onStreamDone?.();
+          callbacksRef.current.onStreamDone?.(payload);
+        },
+        onUnauthorized: () => {
+          callbacksRef.current.onUnauthorized?.();
         },
       });
     },
-    [activeConversationId, refreshConversations, sendMessage]
+    [
+      activeConversationId,
+      clearStreamError,
+      refreshConversations,
+      sendMessage,
+    ]
   );
 
   return {
@@ -228,6 +250,7 @@ export function useConversations({
     deletingConversation,
     streaming,
     streamError,
+    clearStreamError,
     refreshConversations,
     reloadActiveMessages,
     selectConversation,

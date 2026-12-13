@@ -1,4 +1,5 @@
 import { Router, type IRouter } from 'express';
+import { chatRouter } from './chat.ts';
 import {
   createConversationHandler,
   deleteConversationHandler,
@@ -15,3 +16,4 @@ conversationsRouter.get('/', listConversationsHandler);
 conversationsRouter.post('/', createConversationHandler);
 conversationsRouter.get('/:id/messages', getConversationMessagesHandler);
 conversationsRouter.delete('/:id', deleteConversationHandler);
+conversationsRouter.use('/:id/chat', chatRouter);

@@ -6,6 +6,12 @@ export interface ApiErrorResponse {
   details?: Record<string, string[]>;
 }
 
+export interface HealthCheckResponse {
+  status: 'ok' | 'error';
+  database: 'connected' | 'disconnected';
+  pgvector: string | null;
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -389,10 +395,12 @@ export type OnnxWorkerRequest =
 
 export interface ChatStreamEventPayload {
   type?: string;
+  status?: 'completed' | 'failed' | 'cancelled';
   delta?: string;
   content?: string;
   citations?: CitationItem[];
   abstained?: boolean;
+  sourceDeleted?: boolean;
   unverified?: boolean;
   contradictsSource?: boolean;
   verificationReason?: string;
@@ -405,7 +413,8 @@ export interface SendMessageOptions {
   conversationId: string;
   question: string;
   documentIds?: string[];
-  onDone?: () => void;
+  onDone?: (payload?: ChatStreamEventPayload) => void;
+  onUnauthorized?: () => void;
 }
 
 export interface AuthFormProps {
@@ -433,6 +442,7 @@ export interface ChatPaneProps {
   onSendQuestion: (question: string) => Promise<void>;
   onStopStreaming: () => void;
   onInspectCitation: (citation: CitationItem) => void;
+  onClearStreamError?: () => void;
 }
 
 export interface DocumentListProps {
@@ -493,7 +503,8 @@ export interface UseConversationsOptions {
   onError: (message: string) => void;
   onClearError: () => void;
   onClearCitation: () => void;
-  onStreamDone?: () => void;
+  onStreamDone?: (payload?: ChatStreamEventPayload) => void;
+  onUnauthorized?: () => void;
 }
 
 // --- Hybrid Retrieval & Summary Routing Types ---
@@ -609,12 +620,37 @@ export interface ConversationTurn {
   content: string;
 }
 
+export interface NumericFact {
+  value: number;
+  currency?: string;
+  unit?: string;
+  percentage?: boolean;
+  sign: 1 | -1;
+  rawDate?: string;
+}
+
+export type VerificationStatus =
+  | 'verified'
+  | 'unverified'
+  | 'contradicts_source'
+  | 'nli_unavailable'
+  | 'skipped';
+
+export interface CitationVerification {
+  index: number;
+  entailment: number;
+  contradiction: number;
+  supported: boolean;
+}
+
 export interface UnitVerificationResult {
   text: string;
   citedIndices: number[];
   unverified: boolean;
   contradictsSource: boolean;
   reason: string | null;
+  verificationStatus?: VerificationStatus;
+  citationVerifications?: CitationVerification[];
 }
 
 export interface RagTurnResult {

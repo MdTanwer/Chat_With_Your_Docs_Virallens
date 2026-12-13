@@ -3,6 +3,9 @@ import type { NextConfig } from 'next';
 // Next.js configuration: output: 'standalone' on Linux/Docker (Windows lacks unprivileged symlinks for standalone trace)
 const nextConfig: NextConfig = {
   transpilePackages: ['@repo/shared'],
+  experimental: {
+    proxyTimeout: 180_000,
+  },
   async rewrites() {
     if (process.env.NODE_ENV !== 'development') {
       return [];

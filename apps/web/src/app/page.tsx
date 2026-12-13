@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { CitationItem, DocumentSummaryItem } from '@repo/shared';
 import { ChatPane } from '@/components/ChatPane';
 import { DocumentList } from '@/components/DocumentList';
@@ -23,9 +23,17 @@ export default function WorkspacePage() {
   const clearError = useCallback(() => setWorkspaceError(null), []);
   const clearCitation = useCallback(() => setInspectedCitation(null), []);
 
-  const { session, authLoading, loggingOut, refreshQuotas, logout } =
-    useWorkspaceSession();
+  const {
+    session,
+    authLoading,
+    loggingOut,
+    refreshQuotas,
+    logout,
+    handleUnauthorized,
+  } = useWorkspaceSession();
   const isReady = Boolean(session && !authLoading);
+
+  const refreshDocumentsRef = useRef<() => Promise<void>>(async () => {});
 
   const {
     conversations,
@@ -36,6 +44,7 @@ export default function WorkspacePage() {
     deletingConversation,
     streaming,
     streamError,
+    clearStreamError,
     refreshConversations,
     reloadActiveMessages,
     selectConversation,
@@ -48,8 +57,12 @@ export default function WorkspacePage() {
     onError: setWorkspaceError,
     onClearError: clearError,
     onClearCitation: clearCitation,
-    onStreamDone: () => {
+    onUnauthorized: handleUnauthorized,
+    onStreamDone: (payload) => {
       void refreshQuotas();
+      if (payload?.sourceDeleted) {
+        void refreshDocumentsRef.current();
+      }
     },
   });
 
@@ -75,6 +88,11 @@ export default function WorkspacePage() {
       ]);
     },
   });
+  refreshDocumentsRef.current = refreshDocuments;
+
+  const activeSelectedDocIds = selectedDocIds.filter((id) =>
+    readyDocuments.some((d) => d.id === id)
+  );
 
   if (authLoading || !session) {
     return <WorkspaceLoading />;
@@ -120,7 +138,7 @@ export default function WorkspacePage() {
           activeConversationId={activeConversationId}
           messages={messages}
           readyDocuments={readyDocuments}
-          selectedDocIds={selectedDocIds}
+          selectedDocIds={activeSelectedDocIds}
           streaming={streaming}
           streamError={streamError}
           loadingMessages={messagesLoading}
@@ -131,9 +149,10 @@ export default function WorkspacePage() {
           onSelectConversation={(id) => void selectConversation(id)}
           onNewConversation={createConversation}
           onDeleteConversation={deleteConversation}
-          onSendQuestion={(q) => sendQuestion(q, selectedDocIds)}
+          onSendQuestion={(q) => sendQuestion(q, activeSelectedDocIds)}
           onStopStreaming={stopStreaming}
           onInspectCitation={setInspectedCitation}
+          onClearStreamError={clearStreamError}
         />
       </main>
 

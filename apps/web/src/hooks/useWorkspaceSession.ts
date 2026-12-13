@@ -57,11 +57,17 @@ export function useWorkspaceSession() {
     }
   }, [router]);
 
+  const handleUnauthorized = useCallback(() => {
+    setSession(null);
+    router.replace('/login');
+  }, [router]);
+
   return {
     session,
     authLoading,
     loggingOut,
     refreshQuotas,
     logout,
+    handleUnauthorized,
   };
 }
