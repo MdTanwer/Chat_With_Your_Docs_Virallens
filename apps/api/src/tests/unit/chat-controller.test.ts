@@ -218,6 +218,7 @@ describe('controllers/chat unit tests', () => {
     expect(summaryOut).toContain('"isAutoSummary":true');
     expect(summaryOut).toContain('event: done');
     expect(summaryOut).toContain('"status":"completed"');
+    expect(summaryOut).toContain('"outcome":"auto_summary"');
     expect(summaryOut).toContain('data: [DONE]');
     expect(eventsOrder).toEqual(['db_insert', 'db_insert', 'sse_done', 'sse_end']);
 
@@ -334,6 +335,7 @@ describe('controllers/chat unit tests', () => {
     const sseOutput = res.chunks.join('');
     expect(sseOutput).toContain('event: done');
     expect(sseOutput).toContain('"sourceDeleted":true');
+    expect(sseOutput).toContain('"decisionTrace":null');
     expect(sseOutput).toContain('[Answer removed because a source document was deleted]');
 
     expect(mockInsertConversationMessage).toHaveBeenLastCalledWith(
@@ -341,6 +343,7 @@ describe('controllers/chat unit tests', () => {
       expect.objectContaining({
         role: 'assistant',
         sourceDeleted: true,
+        decisionTrace: null,
         content: '[Answer removed because a source document was deleted]',
         citedDocumentIds: [],
         citations: [

@@ -187,7 +187,7 @@ export async function retrieveContext(
   const queryEmbedding = await embedSearchQuery(trimmedQuery);
   const tsQuery = buildOrTsQuery(trimmedQuery);
 
-  const { hasReadyDocs, vectorRows, ftsRows } = await withTenantDb(
+  const { readyDocCount, vectorRows, ftsRows } = await withTenantDb(
     options.userId,
     async (client) => {
       const readyDocs = await listReadyDocumentsInScope(
@@ -197,7 +197,7 @@ export async function retrieveContext(
       );
       if (readyDocs.length === 0) {
         return {
-          hasReadyDocs: false,
+          readyDocCount: 0,
           vectorRows: [] as RetrievedChunkCandidate[],
           ftsRows: [] as RetrievedChunkCandidate[],
         };
@@ -219,11 +219,11 @@ export async function retrieveContext(
           })
         : [];
 
-      return { hasReadyDocs: true, vectorRows: vec, ftsRows: fts };
+      return { readyDocCount: readyDocs.length, vectorRows: vec, ftsRows: fts };
     }
   );
 
-  if (!hasReadyDocs) {
+  if (readyDocCount === 0) {
     return { kind: 'no_ready_documents' };
   }
 
@@ -234,6 +234,7 @@ export async function retrieveContext(
       reason: 'No matching passages found in your documents.',
       maxRerankScore: 0,
       maxCosineSimilarity: 0,
+      scopeDocCount: readyDocCount,
     };
   }
 
@@ -260,6 +261,7 @@ export async function retrieveContext(
           reason: 'Retrieved passages did not meet confidence thresholds.',
           maxRerankScore,
           maxCosineSimilarity,
+          scopeDocCount: readyDocCount,
         };
       }
 
@@ -273,6 +275,7 @@ export async function retrieveContext(
         rerankerUsed: true,
         maxRerankScore,
         maxCosineSimilarity,
+        scopeDocCount: readyDocCount,
       };
     } catch (err) {
       logger.warn(
@@ -301,6 +304,7 @@ export async function retrieveContext(
       reason: 'Retrieved passages fell below cosine similarity threshold.',
       maxRerankScore: 0,
       maxCosineSimilarity,
+      scopeDocCount: readyDocCount,
     };
   }
 
@@ -317,5 +321,6 @@ export async function retrieveContext(
     rerankerUsed: false,
     maxRerankScore: 0,
     maxCosineSimilarity,
+    scopeDocCount: readyDocCount,
   };
 }

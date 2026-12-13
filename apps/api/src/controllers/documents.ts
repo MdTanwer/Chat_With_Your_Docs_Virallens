@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
@@ -9,6 +11,7 @@ import { AppError } from '../errors/AppError.ts';
 import {
   createDocumentWithVersion,
   createNewDocumentVersion,
+  getDocumentVersionFileForUser,
   getDocumentWithVersions,
   listActiveDocuments,
   markVersionFailed,
@@ -16,7 +19,11 @@ import {
 } from '../repositories/document.ts';
 import { deleteDocumentForUser } from '../services/deletion.ts';
 import { validatePdfBuffer } from '../services/parser.ts';
-import { deleteStorageFile, writePdfToStorage } from '../utils/storage.ts';
+import {
+  deleteStorageFile,
+  resolveStorageKey,
+  writePdfToStorage,
+} from '../utils/storage.ts';
 import { enqueueIngestionJob } from '../workers/boss.ts';
 
 const UuidParamSchema = z.string().uuid('Invalid document ID');
@@ -71,6 +78,14 @@ function deriveTitle(safeFilename: string): string {
   return base || 'Untitled Document';
 }
 
+function buildInlinePdfDisposition(filename: string): string {
+  const cleaned = sanitizeOriginalFilename(filename);
+  const withPdfExt = /\.pdf$/i.test(cleaned) ? cleaned : `${cleaned}.pdf`;
+  const asciiFallback = withPdfExt.replace(/[^\x20-\x7E]|["\\;]/g, '_');
+  const utf8Encoded = encodeURIComponent(withPdfExt);
+  return `inline; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`;
+}
+
 export async function listDocumentsHandler(
   req: Request,
   res: Response
@@ -95,6 +110,115 @@ export async function getDocumentHandler(
     throw AppError.notFound('Document not found', 'DOCUMENT_NOT_FOUND');
   }
   res.status(200).json(detail);
+}
+
+export async function getDocumentFileHandler(
+  req: Request,
+  res: Response
+): Promise<void> {
+  if (!req.user) {
+    throw AppError.unauthorized('Authentication required', 'AUTH_REQUIRED');
+  }
+
+  const documentId = UuidParamSchema.parse(req.params.id);
+  let versionId: string | undefined;
+  if (req.query.versionId !== undefined) {
+    if (typeof req.query.versionId !== 'string') {
+      throw AppError.badRequest(
+        'Invalid version ID',
+        undefined,
+        'VALIDATION_ERROR'
+      );
+    }
+    versionId = UuidParamSchema.parse(req.query.versionId);
+  }
+
+  const record = await getDocumentVersionFileForUser(
+    req.user.id,
+    documentId,
+    versionId
+  );
+  if (!record) {
+    throw AppError.notFound('Document file not found', 'DOCUMENT_FILE_NOT_FOUND');
+  }
+
+  const filePath = resolveStorageKey(record.storageKey);
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.stat(filePath);
+    if (!stat.isFile()) {
+      throw AppError.notFound(
+        'Document file is no longer available',
+        'DOCUMENT_FILE_MISSING'
+      );
+    }
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw AppError.notFound(
+        'Document file is no longer available',
+        'DOCUMENT_FILE_MISSING'
+      );
+    }
+    throw err;
+  }
+
+  res.status(200);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Length', String(stat.size));
+  res.setHeader(
+    'Content-Disposition',
+    buildInlinePdfDisposition(record.originalFilename)
+  );
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Document-Version', String(record.versionNumber));
+  res.setHeader('X-Document-Version-Active', String(record.isActive));
+
+  if (res.writableEnded || res.destroyed) {
+    return;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const stream = fs.createReadStream(filePath);
+    let settled = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      res.removeListener('close', onClose);
+      res.removeListener('finish', finish);
+      resolve();
+    };
+
+    const onClose = () => {
+      if (!settled) {
+        stream.destroy();
+        finish();
+      }
+    };
+
+    stream.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      res.removeListener('close', onClose);
+      res.removeListener('finish', finish);
+      if (!res.headersSent) {
+        reject(err);
+      } else {
+        if (!res.destroyed) {
+          res.destroy(err);
+        }
+        resolve();
+      }
+    });
+
+    res.once('close', onClose);
+    res.once('finish', finish);
+    stream.pipe(res);
+  });
 }
 
 export async function uploadDocumentHandler(

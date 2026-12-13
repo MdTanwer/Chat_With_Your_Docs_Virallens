@@ -498,6 +498,8 @@ describe('prompts/rag & services/rag unit tests', () => {
       // Both table headers (| Tier | Price | and | Plan | Cost |) should be exempted!
       expect(res.unverified).toBe(false);
       expect(res.citations).toHaveLength(1);
+      expect(res.verificationStatus).toBe('verified');
+      expect(res.flaggedClaims).toEqual([]);
     });
 
     it('rejects hybrid abstention-plus-factual responses from bypassing verification', async () => {
@@ -523,6 +525,12 @@ describe('prompts/rag & services/rag unit tests', () => {
       expect(res.abstained).toBe(false);
       expect(res.unverified).toBe(true);
       expect(res.citations).toEqual([]);
+      expect(res.verificationStatus).toBe('unverified');
+      expect(res.flaggedClaims).toHaveLength(1);
+      expect(res.flaggedClaims?.[0]).toMatchObject({
+        severity: 'unverified',
+        citedIndices: [],
+      });
     });
   });
 });

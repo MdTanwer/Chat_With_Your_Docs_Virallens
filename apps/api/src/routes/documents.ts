@@ -1,6 +1,7 @@
 import { Router, type IRouter } from 'express';
 import {
   deleteDocumentHandler,
+  getDocumentFileHandler,
   getDocumentHandler,
   listDocumentsHandler,
   retryDocumentHandler,
@@ -31,5 +32,6 @@ documentsRouter.post(
   uploadVersionHandler
 );
 documentsRouter.post('/:id/retry', uploadRateLimiter, retryDocumentHandler);
+documentsRouter.get('/:id/file', getDocumentFileHandler);
 documentsRouter.get('/:id', getDocumentHandler);
 documentsRouter.delete('/:id', deleteDocumentHandler);

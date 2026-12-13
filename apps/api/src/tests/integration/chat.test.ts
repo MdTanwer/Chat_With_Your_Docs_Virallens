@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
-import type { ChatStreamEventPayload } from '@repo/shared';
+import type { ChatMessage, ChatStreamEventPayload } from '@repo/shared';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -229,24 +229,7 @@ describe('POST /api/conversations/:id/chat end-to-end integration', () => {
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
-      messages: Array<{
-        id: string;
-        role: 'user' | 'assistant';
-        content: string;
-        abstained: boolean;
-        sourceDeleted: boolean;
-        unverified: boolean;
-        contradictsSource: boolean;
-        verificationReason: string | null;
-        isAutoSummary: boolean;
-        citations: Array<{
-          documentId: string | null;
-          documentTitle: string;
-          pageNumber: number | null;
-          excerpt: string;
-          sourceDeleted: boolean;
-        }>;
-      }>;
+      messages: ChatMessage[];
     };
     return json.messages;
   }
@@ -546,6 +529,11 @@ describe('POST /api/conversations/:id/chat end-to-end integration', () => {
     expect(lastAbstain?.abstained).toBe(true);
     expect(lastAbstain?.unverified).toBe(false);
     expect(lastAbstain?.citations).toEqual([]);
+    expect(lastAbstain?.decisionTrace).toMatchObject({
+      outcome: 'abstained',
+      scopeDocCount: 2,
+    });
+    expect(lastAbstain?.decisionTrace?.abstentionReason).toBeTruthy();
   });
 
   it('persists and broadcasts NLI contradiction, neutral, and low-entailment verification flags', async () => {
@@ -583,6 +571,20 @@ describe('POST /api/conversations/:id/chat end-to-end integration', () => {
     expect(contraDone.contradictsSource).toBe(true);
     expect(contraDone.unverified).toBe(true);
     expect(contraDone.verificationReason).toContain('contradicts cited source');
+    expect(contraDone.decisionTrace).toMatchObject({
+      outcome: 'answered',
+      scopeDocCount: 1,
+      chunksRetrieved: 1,
+      chunksCited: 0,
+      verification: {
+        status: 'contradicts_source',
+        nliEnabled: true,
+      },
+    });
+    expect(contraDone.decisionTrace?.verification.flaggedClaims).toHaveLength(1);
+    expect(contraDone.decisionTrace?.verification.flaggedClaims[0]?.severity).toBe(
+      'contradiction'
+    );
 
     // 2. NLI Neutral / Low entailment
     mockStreamCompletion.mockImplementationOnce(async function* () {
@@ -616,8 +618,59 @@ describe('POST /api/conversations/:id/chat end-to-end integration', () => {
     const assistantMsgs = stored.filter((m) => m.role === 'assistant');
     expect(assistantMsgs[0]?.contradictsSource).toBe(true);
     expect(assistantMsgs[0]?.unverified).toBe(true);
+    expect(assistantMsgs[0]?.decisionTrace?.verification.status).toBe(
+      'contradicts_source'
+    );
     expect(assistantMsgs[1]?.contradictsSource).toBe(false);
     expect(assistantMsgs[1]?.unverified).toBe(true);
+    expect(assistantMsgs[1]?.decisionTrace?.verification.status).toBe(
+      'unverified'
+    );
+
+    // 3. Verified turn followed by post-turn DELETE must scrub decisionTrace and citations
+    mockStreamCompletion.mockImplementationOnce(async function* () {
+      yield 'Enterprise refunds are granted within 30 days. [1]';
+    });
+    mockRunNli.mockResolvedValueOnce([
+      { entailment: 0.95, contradiction: 0.01, neutral: 0.04 },
+    ]);
+
+    const verifiedRes = await fetch(`${baseUrl}/api/conversations/${convId}/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: allowedOrigin,
+        Cookie: cookieA,
+      },
+      body: JSON.stringify({
+        question: 'When are refunds granted?',
+        documentIds: [docId],
+      }),
+    });
+    expect(verifiedRes.status).toBe(200);
+    const verifiedDone = parseSseEvents(await verifiedRes.text()).find(
+      (e) => e.event === 'done'
+    )?.data as ChatStreamEventPayload;
+    expect(verifiedDone.decisionTrace).toMatchObject({
+      outcome: 'answered',
+      chunksCited: 1,
+      verification: { status: 'verified', nliEnabled: true },
+    });
+
+    const delDocRes = await fetch(`${baseUrl}/api/documents/${docId}`, {
+      method: 'DELETE',
+      headers: { Origin: allowedOrigin, Cookie: cookieA },
+    });
+    expect(delDocRes.status).toBe(204);
+
+    const afterPostTurnDelete = await getStoredMessages(cookieA, convId);
+    const deletedAssistantMsg = afterPostTurnDelete[afterPostTurnDelete.length - 1];
+    expect(deletedAssistantMsg?.sourceDeleted).toBe(true);
+    expect(deletedAssistantMsg?.decisionTrace).toBeNull();
+    expect(deletedAssistantMsg?.content).toBe(
+      '[Answer removed because a source document was deleted]'
+    );
+    expect(deletedAssistantMsg?.citations[0]?.sourceDeleted).toBe(true);
   });
 
   it('excludes source_deleted turns from rewrite history, blocks deleted retrieval, and runs mid-stream redaction', async () => {
@@ -709,6 +762,7 @@ describe('POST /api/conversations/:id/chat end-to-end integration', () => {
     const msgsAfter = await getStoredMessages(cookieA, convId);
     const latest = msgsAfter[msgsAfter.length - 1];
     expect(latest?.sourceDeleted).toBe(true);
+    expect(latest?.decisionTrace).toBeNull();
     expect(latest?.content).toBe(
       '[Answer removed because a source document was deleted]'
     );

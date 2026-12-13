@@ -6,6 +6,7 @@ import type {
   ConversationSummary,
   ConversationTurn,
   CreateMessageParams,
+  DecisionTrace,
   MessageRow,
 } from '@repo/shared';
 import { withTenantDb } from '../db/tenant.ts';
@@ -35,6 +36,24 @@ function parseCitations(raw: unknown): CitationItem[] {
   return [];
 }
 
+function parseDecisionTrace(raw: unknown): DecisionTrace | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as DecisionTrace;
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as DecisionTrace)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function toChatMessage(row: MessageRow): ChatMessage {
   return {
     id: row.id,
@@ -47,6 +66,7 @@ function toChatMessage(row: MessageRow): ChatMessage {
     contradictsSource: row.contradicts_source,
     verificationReason: row.verification_reason,
     isAutoSummary: row.is_auto_summary,
+    decisionTrace: parseDecisionTrace(row.decision_trace),
     citations: parseCitations(row.citations),
     createdAt: row.created_at.toISOString(),
   };
@@ -126,7 +146,7 @@ export async function getConversationMessages(
       `SELECT
          id, conversation_id, role, content, abstained, source_deleted,
          unverified, contradicts_source, verification_reason, is_auto_summary,
-         citations, created_at
+         decision_trace, citations, created_at
        FROM messages
        WHERE conversation_id = $1 AND user_id = $2
        ORDER BY created_at ASC, CASE WHEN role = 'assistant' THEN 1 ELSE 0 END ASC, id ASC`,
@@ -160,16 +180,16 @@ export async function insertConversationMessage(
     `INSERT INTO messages (
        conversation_id, user_id, role, content, abstained, source_deleted,
        unverified, contradicts_source, verification_reason, is_auto_summary,
-       cited_document_ids, citations, created_at
+       decision_trace, cited_document_ids, citations, created_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6,
        $7, $8, $9, $10,
-       $11::uuid[], $12::jsonb, clock_timestamp()
+       $11::jsonb, $12::uuid[], $13::jsonb, clock_timestamp()
      )
      RETURNING
        id, conversation_id, role, content, abstained, source_deleted,
        unverified, contradicts_source, verification_reason, is_auto_summary,
-       citations, created_at`,
+       decision_trace, citations, created_at`,
     [
       params.conversationId,
       params.userId,
@@ -181,6 +201,7 @@ export async function insertConversationMessage(
       params.contradictsSource ?? false,
       params.verificationReason ?? null,
       params.isAutoSummary ?? false,
+      params.decisionTrace ? JSON.stringify(params.decisionTrace) : null,
       params.citedDocumentIds ?? [],
       JSON.stringify(params.citations ?? []),
     ]

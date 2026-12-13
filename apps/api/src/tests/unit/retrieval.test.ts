@@ -463,6 +463,7 @@ describe('services/retrieval unit tests', () => {
         reason: 'Retrieved passages did not meet confidence thresholds.',
         maxRerankScore: 0.12,
         maxCosineSimilarity: 0.31,
+        scopeDocCount: 1,
       });
 
       // Cosine fallback abstention (< 0.45)
@@ -478,6 +479,7 @@ describe('services/retrieval unit tests', () => {
         reason: 'Retrieved passages fell below cosine similarity threshold.',
         maxRerankScore: 0,
         maxCosineSimilarity: 0.31,
+        scopeDocCount: 1,
       });
 
       // Cosine fallback success (>= 0.45) & skips FTS when stopword-only query returns null tsQuery

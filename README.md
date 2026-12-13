@@ -12,7 +12,7 @@ Every quote from early users in the product brief maps directly to a concrete en
 
 | User Quote | Root Engineering Problem | Production Solution in This Architecture |
 | :--- | :--- | :--- |
-| *"I make real decisions based on these answers. A wrong answer is worse than no answer, and I need to see where each answer came from."* | Hallucination, weak retrieval, unverified citations, and ambiguous summary queries. | **Hybrid Search** (`pgvector` 0.8 iterative HNSW + Postgres OR-based English `tsvector` FTS) fused via **RRF** (for ranking only), **in-process ONNX Cross-Encoder Reranking (`Xenova/bge-reranker-base`)** with calibrated **Abstention Thresholds** (reranker score + cosine-similarity fallback), single-document summary routing (labeled *auto-generated summary*), **block-buffered citation verification** with visible `⚠ unverified` markers, and a click-to-inspect **Source Panel**. |
+| *"I make real decisions based on these answers. A wrong answer is worse than no answer, and I need to see where each answer came from."* | Hallucination, weak retrieval, unverified citations, and ambiguous summary queries. | **Hybrid Search** (`pgvector` 0.8 iterative HNSW + Postgres OR-based English `tsvector` FTS) fused via **RRF** (for ranking only), **in-process ONNX Cross-Encoder Reranking (`Xenova/bge-reranker-base`)** with calibrated **Abstention Thresholds** (reranker score + cosine-similarity fallback), single-document summary routing (labeled *auto-generated summary*), **block-buffered citation verification** with visible `⚠ unverified` / `⚠ contradicts source` markers, a click-to-inspect **Source Panel with a Real PDF Page Viewer** (`pdfjs-dist` canvas rendering at `Page N` with excerpt text highlighting via tenant-scoped `GET /api/documents/:id/file`, keeping strict CSP intact), and a collapsible **Decision & Verification Panel (`decision_trace`)** showing search scope, rewritten follow-up queries, plain-English abstention explanations, and per-claim failure reasons. |
 | *"My documents are private. Nobody else should ever see them, or anything taken from them."* | Cross-tenant leakage, third-party SaaS data exposure, missing `WHERE` clauses, cross-tenant FK links, pooled DB connections, unrevoked tokens, CSRF, or logs. | **Zero External SaaS APIs + Defense-in-Depth Multi-Tenancy**: self-hosted `docling-serve`, ONNX models, and private IAM-authenticated Cloud Run `vllm` keep 100% of bytes inside our GCP project; revocable opaque session cookies + `Origin` CSRF check; **PostgreSQL `FORCE ROW LEVEL SECURITY`** (`SET LOCAL app.current_user_id`); **composite FKs `(id, user_id)`**; non-superuser `app_user`; user-prefixed storage; and content-free logs. |
 | *"I often upload a newer version of a document. I can't have answers coming from the old one."* | Stale chunks lingering in search; accidental filename overwrites; out-of-order concurrent version finishes. | **Explicit Versioning** (`documents` → `document_versions` → `chunks`). On filename clash, UI asks *"New version or separate document?"* New versions ingest while the old stays live, then swap in a **single ACID transaction** that refuses to activate an older version if a higher `version_number` is already active. |
 | *"My files are long PDFs full of tables, not neat text."* | Naive text extractors flatten tables; splitters chop tables mid-row; scanned PDFs fail in text-only extractors. | **Private Self-Hosted PDF Extraction**: TypeScript client calling internal **`docling-serve`** (TableFormer complex tables + built-in OCR for scanned PDFs), rejecting truly blank/corrupt PDFs (`< 50 chars/page` after OCR). **Table-Aware Chunking** keeps tables intact or repeats Markdown headers on every row-group chunk. |
@@ -208,8 +208,11 @@ await withTenantDb(userId, tx => saveTurnAndUsage(tx, result));
      - **Premise windowing (512-token limit)**: for long chunks/tables, selects the top 2–3 best-matching sentences (or matching table header + row) as the NLI premise so evidence is never silently truncated at token 512.
      - Classifies `(premise = matched_evidence, hypothesis = unit)` into `{ entailment, neutral, contradiction }`.
    - **What the user sees on failure**:
-     - **Contradiction detected** (`contradiction >= NLI_CONTRADICTION_THRESHOLD` or polarity flip confirmed): high-severity red **`⚠ contradicts source`** pill with hover reason.
-     - **Not entailed / missing citation / number mismatch** (`entailment < NLI_ENTAILMENT_THRESHOLD`): amber **`⚠ unverified`** pill with hover reason. Units are never silently rewritten.
+     - **Contradiction detected** (`contradiction >= NLI_CONTRADICTION_THRESHOLD` or polarity flip confirmed): high-severity red **`⚠ contradicts source`** pill with hover and inline reason.
+     - **Not entailed / missing citation / number mismatch** (`entailment < NLI_ENTAILMENT_THRESHOLD`): amber **`⚠ unverified`** pill with hover and inline reason. Units are never silently rewritten.
+5. **Real PDF Source Inspection & Decision-Making Transparency**:
+   - **Tenant-Isolated Real PDF Viewer (`GET /api/documents/:id/file?versionId=...`)**: Enforces `requireAuth` + `withTenantDb(userId)` + `d.deleted_at IS NULL` + `resolveStorageKey()`, streams `application/pdf` with `Cache-Control: private, no-store`, and renders the exact cited `pageNumber` inside `SourceInspector` via `pdfjs-dist` `<canvas>` using a self-hosted same-origin worker (`/pdf.worker.min.mjs`). Highlights matching excerpt text directly on the original PDF page (crucial for complex tables), provides page navigation/zoom, flags superseded versions when viewing older citations, and preserves strict CSP (`object-src 'none'`, `frame-ancestors 'none'`) with zero external CDN requests.
+   - **Decision & Verification Transparency (`decision_trace`)**: Records the decision outcome (`answered`, `abstained`, `auto_summary`, `clarification`, `no_ready_documents`), rewritten follow-up query (when applicable), scope/retrieved/cited chunk counts, top relevance score, plain-English abstention explanation, and per-claim `flaggedClaims` (excerpt, severity, exact numeric/polarity/NLI reason, cited indices). Surfaced via a collapsible `"Why this answer?"` toggle (collapsed by default on clean verified answers; auto-expanded on `abstained`, `⚠ unverified`, or `⚠ contradicts source` responses).
 
 ---
 
@@ -224,8 +227,8 @@ To be completely transparent about *"When I delete something, I expect it to be 
 | **3. Removed from backups & snapshots** | Up to **7 days** (automated rotation) | Nightly `pg_dump` archives and Compute Engine disk snapshots are immutable disaster-recovery copies rotated on a 7-day retention window and automatically deleted on day 8. Historical backups are never mutated (standard GDPR/SOC2 practice; per-document crypto-shredding is a V2 option if instant backup invalidation is required). |
 
 **Guaranteeing Deleted Documents Cannot Reappear (All 4 Vectors Sealed)**:
-1. **Previous chat history**: In Stage 1, assistant messages referencing `document_id` are flagged `source_deleted = true`, their `content` is **overwritten in the DB** with `"[Answer removed because a source document was deleted]"`, and affected conversation titles are reset to `"Chat (source deleted)"`.
-2. **Citation references**: In Stage 1, `citations` JSONB excerpts referencing the deleted `document_id` are **scrubbed in the DB** (replaced with `{ redacted: true, label: "[Deleted Document]" }`) — not merely hidden in the UI.
+1. **Previous chat history & PDF file route**: In Stage 1, assistant messages referencing `document_id` are flagged `source_deleted = true`, their `content` is **overwritten in the DB** with `"[Answer removed because a source document was deleted]"`, any stored `decision_trace` is cleared (`NULL`), and affected conversation titles are reset to `"Chat (source deleted)"`. `GET /api/documents/:id/file` checks `d.deleted_at IS NULL` and returns `404` immediately (`Cache-Control: private, no-store` prevents browser caching).
+2. **Citation references**: In Stage 1, `citations` JSONB excerpts referencing the deleted `document_id` are **scrubbed in the DB** (replaced with `{ redacted: true, label: "[Deleted Document]" }`) — not merely hidden in the UI — and `decision_trace` JSONB is cleared to `NULL` so no rewritten query or claim excerpt can leak.
 3. **Follow-up conversation context**: Messages with `source_deleted = true` are strictly excluded from follow-up query rewriting and LLM conversation history.
 4. **In-flight ingestion workers**: Ingestion checks `deleted_at IS NULL` after parsing, after embedding, and inside the final `FOR UPDATE` cutover transaction, aborting cleanly if deleted mid-flight.
 
@@ -307,6 +310,8 @@ CREATE TABLE document_versions (
     embedding_model TEXT NOT NULL, -- Pinned model ID (e.g. 'Xenova/bge-base-en-v1.5'); verified at API startup
     page_count INT,
     status TEXT NOT NULL CHECK (status IN ('uploading', 'processing', 'ready', 'superseded', 'failed')),
+    processing_progress SMALLINT NOT NULL DEFAULT 0 CHECK (processing_progress >= 0 AND processing_progress <= 100),
+    processing_stage TEXT,
     is_active BOOLEAN NOT NULL DEFAULT FALSE,
     error_message TEXT,
     summary TEXT,
@@ -379,8 +384,13 @@ CREATE TABLE messages (
     content TEXT NOT NULL,
     abstained BOOLEAN NOT NULL DEFAULT FALSE,
     source_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    unverified BOOLEAN NOT NULL DEFAULT FALSE,
+    contradicts_source BOOLEAN NOT NULL DEFAULT FALSE,
+    verification_reason TEXT,
+    is_auto_summary BOOLEAN NOT NULL DEFAULT FALSE,
     cited_document_ids UUID[] NOT NULL DEFAULT '{}',
     citations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    decision_trace JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     FOREIGN KEY (conversation_id, user_id) REFERENCES conversations(id, user_id) ON DELETE CASCADE
 );
@@ -452,6 +462,7 @@ REVOKE ALL ON SCHEMA public FROM pgboss_user;
 | `POST` | `/api/documents/:id/versions` | Explicitly upload a new version of an existing document |
 | `POST` | `/api/documents/:id/retry` | Retry ingestion for a `failed` document version |
 | `GET` | `/api/documents/:id` | Document details, version history, summary, starter questions |
+| `GET` | `/api/documents/:id/file` | Stream original PDF (`?versionId=...`) for inline citation viewer — RLS + `deleted_at IS NULL` + `private, no-store` |
 | `DELETE` | `/api/documents/:id` | Soft-delete + mask citations/titles + enqueue `purge-document` after commit |
 | `GET` | `/api/conversations` | List user's chat conversations |
 | `POST` | `/api/conversations` | Create a new conversation |
@@ -514,12 +525,14 @@ Chat_With_Your_Docs_Virallens/
 │   │           └── integration/    # Vitest + real PG & ONNX (rls, versioning, deletion, tables, security, abstention, pool)
 │   └── web/                        # Next.js (App Router) + Tailwind CSS Frontend
 │       ├── next.config.ts          # output: 'standalone' (no rewrites, Caddy provides the single origin)
+│       ├── public/
+│       │   └── pdf.worker.min.mjs  # Self-hosted PDF.js worker for same-origin canvas rendering
 │       └── src/
 │           ├── app/                # /login, /signup, / (workspace)
 │           ├── components/
 │           │   ├── ui/             # Custom reusable Tailwind primitives (Button, Modal, Drawer, Badge, Input)
-│           │   ├── __tests__/      # SafeMarkdown XSS/exfil unit tests
-│           │   └── ...             # DocumentList, UploadModal, ChatPane, SourceInspector, SafeMarkdown
+│           │   ├── __tests__/      # SafeMarkdown XSS/exfil & component unit tests
+│           │   └── ...             # DocumentList, UploadModal, ChatPane, SourceInspector, PdfPageViewer, DecisionTracePanel, SafeMarkdown
 │           └── lib/                # Typed API client + SSE stream hook
 ```
 
@@ -540,6 +553,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 - **Local ONNX Reranker (`bge-reranker-base`) vs. `Cohere Rerank`**: Keeps candidate chunks and user questions 100% inside our VM with zero per-query API cost; trades a modest ranking quality gap vs. Cohere v3.5 (measured and tuned directly on `eval/golden.jsonl`).
 - **English Stemming (`'english'`) vs. `'simple'` FTS**: `'english'` handles plurals and verb forms (`refunds` ↔ `refund`), trading off non-English stemming in V1.
 - **Visible `⚠ unverified` Marker vs. Hard-Dropping Sentences**: Keeps responses readable while explicitly alerting users when a citation index or numeric claim could not be verified against the retrieved chunk.
+- **`pdfjs-dist` Canvas Viewer (Self-Hosted Worker) vs. Browser `<iframe>` PDF Embed**: Rendering the cited page onto `<canvas>` with a self-hosted same-origin worker (`/pdf.worker.min.mjs`) preserves our strictest CSP (`object-src 'none'`, `frame-ancestors 'none'`), avoids external CDNs, works consistently across desktop and mobile browsers, and allows highlighting exact cited text over complex PDF tables — trading a modest client-side PDF.js bundle.
 - **TypeScript Testing Stack (`Vitest` + Cassettes + `Promptfoo`) vs. Python `Ragas`/`DeepEval` or `Evalite`**: Keeping unit, integration, and prompt regression tests in `Vitest` + `Promptfoo` + our TypeScript `eval/run-eval.ts` preserves a single *"TypeScript throughout"* `pnpm` toolchain and avoids **Evalite** (officially deprecated in favor of Langfuse). **Trade-offs**: (1) Replaying recorded `vllm`/`docling-serve` cassettes in `Vitest` keeps PR CI fast, deterministic, and GPU-free, *but cassettes cannot detect prompt-quality drift*—so `Promptfoo` (`temperature: 0`) is run separately against `vllm` on prompt or threshold edits; (2) computing `Recall@10`, `MRR@10`, `Context Precision@6`, and abstention PR curves in TypeScript + `Promptfoo` skips Python `Ragas`/`DeepEval` prebuilt wrappers in exchange for zero Python test dependencies.
 
 ---

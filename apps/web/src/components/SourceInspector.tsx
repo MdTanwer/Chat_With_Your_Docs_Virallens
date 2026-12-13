@@ -1,16 +1,27 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SourceInspectorProps } from '@repo/shared';
 import { CheckIcon, CopyIcon, DocumentFileIcon } from '@/components/icons';
+import { PdfPageViewer } from '@/components/PdfPageViewer';
 import { Badge } from '@/components/ui/Badge';
 import { Drawer } from '@/components/ui/Drawer';
 
 export type { SourceInspectorProps };
 
-/** Click-to-inspect Source Inspector panel with page/section, copy button & injection warning banner. */
+/** Click-to-inspect Source Inspector panel with inline PDF page preview, copy button & injection warning banner. */
 export function SourceInspector({ citation, onClose }: SourceInspectorProps) {
   const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState<'split' | 'excerpt'>('split');
+
+  useEffect(() => {
+    setCopied(false);
+    setViewMode('split');
+  }, [citation]);
+
+  const canShowPdf = Boolean(
+    citation && !citation.sourceDeleted && citation.documentId
+  );
 
   async function handleCopyExcerpt(text: string) {
     try {
@@ -26,6 +37,7 @@ export function SourceInspector({ citation, onClose }: SourceInspectorProps) {
     <Drawer
       open={citation !== null}
       title={citation ? `Source [${citation.index}]` : 'Source Inspector'}
+      widthClassName={canShowPdf && viewMode === 'split' ? 'max-w-2xl' : 'max-w-md'}
       onClose={onClose}
     >
       {citation && (
@@ -47,24 +59,74 @@ export function SourceInspector({ citation, onClose }: SourceInspectorProps) {
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-4">
-              <div className="flex items-start gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-[#5046E5]">
-                  <DocumentFileIcon className="h-4 w-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-slate-900">
-                    {citation.documentTitle}
-                  </p>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {citation.pageNumber !== null && (
-                      <Badge tone="indigo">Page {citation.pageNumber}</Badge>
-                    )}
-                    {citation.sectionPath && (
-                      <Badge tone="neutral">{citation.sectionPath}</Badge>
-                    )}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-[#5046E5]">
+                    <DocumentFileIcon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-slate-900">
+                      {citation.documentTitle}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {citation.pageNumber !== null && (
+                        <Badge tone="indigo">Page {citation.pageNumber}</Badge>
+                      )}
+                      {citation.sectionPath && (
+                        <Badge tone="neutral">{citation.sectionPath}</Badge>
+                      )}
+                    </div>
                   </div>
                 </div>
+
+                {canShowPdf && (
+                  <div
+                    role="group"
+                    aria-label="Source view mode"
+                    className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-semibold"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('split')}
+                      aria-pressed={viewMode === 'split'}
+                      className={`rounded-md px-2 py-1 transition ${
+                        viewMode === 'split'
+                          ? 'bg-[#5046E5] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      PDF + Excerpt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('excerpt')}
+                      aria-pressed={viewMode === 'excerpt'}
+                      className={`rounded-md px-2 py-1 transition ${
+                        viewMode === 'excerpt'
+                          ? 'bg-[#5046E5] text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Excerpt Only
+                    </button>
+                  </div>
+                )}
               </div>
+            </div>
+          )}
+
+          {canShowPdf && viewMode === 'split' && citation.documentId && (
+            <div>
+              <h3 className="mb-2 text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                Original PDF Page
+              </h3>
+              <PdfPageViewer
+                documentId={citation.documentId}
+                versionId={citation.versionId}
+                initialPage={citation.pageNumber}
+                highlightText={citation.excerpt}
+                documentTitle={citation.documentTitle}
+              />
             </div>
           )}
 

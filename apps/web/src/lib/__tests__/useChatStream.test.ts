@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CitationItem } from '@repo/shared';
+import type { CitationItem, DecisionTrace } from '@repo/shared';
 import { useChatStream } from '../useChatStream';
 
 function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -25,6 +25,20 @@ const sampleCitation: CitationItem = {
   excerpt: 'Q4 revenue grew 24% to $42M.',
   injectionFlagged: false,
   sourceDeleted: false,
+};
+
+const sampleTrace: DecisionTrace = {
+  outcome: 'answered',
+  scopeDocCount: 1,
+  chunksRetrieved: 2,
+  chunksCited: 1,
+  rerankerUsed: true,
+  topRelevanceScore: 0.92,
+  verification: {
+    status: 'verified',
+    nliEnabled: true,
+    flaggedClaims: [],
+  },
 };
 
 describe('useChatStream', () => {
@@ -52,6 +66,7 @@ describe('useChatStream', () => {
         unverified: false,
         contradictsSource: false,
         isAutoSummary: false,
+        decisionTrace: sampleTrace,
       })}\n\ndata: [DONE]\n\n`,
     ]);
 
@@ -88,6 +103,7 @@ describe('useChatStream', () => {
       sourceDeleted: false,
       unverified: false,
       contradictsSource: false,
+      decisionTrace: sampleTrace,
     });
     expect(onDone).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -106,6 +122,11 @@ describe('useChatStream', () => {
         abstained: true,
         citations: [],
         verificationReason: 'Low retrieval similarity',
+        decisionTrace: {
+          ...sampleTrace,
+          outcome: 'abstained',
+          abstentionReason: 'Low retrieval similarity',
+        },
       })}\n\n`,
     ]);
 
@@ -133,6 +154,10 @@ describe('useChatStream', () => {
       content: 'I do not have enough information in the provided documents.',
       citations: [],
       verificationReason: 'Low retrieval similarity',
+      decisionTrace: expect.objectContaining({
+        outcome: 'abstained',
+        abstentionReason: 'Low retrieval similarity',
+      }),
     });
   });
 
@@ -151,6 +176,7 @@ describe('useChatStream', () => {
         sourceDeleted: true,
         unverified: false,
         contradictsSource: false,
+        decisionTrace: null,
       })}\n\ndata: [DONE]\n\n`,
     ]);
 
@@ -179,6 +205,7 @@ describe('useChatStream', () => {
       content: redaction,
       citations: [],
       sourceDeleted: true,
+      decisionTrace: null,
     });
     expect(onDone).toHaveBeenCalledWith(
       expect.objectContaining({

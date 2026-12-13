@@ -132,6 +132,7 @@ CREATE TABLE messages (
     source_deleted BOOLEAN NOT NULL DEFAULT FALSE,
     cited_document_ids UUID[] NOT NULL DEFAULT '{}',
     citations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    decision_trace JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     FOREIGN KEY (conversation_id, user_id) REFERENCES conversations(id, user_id) ON DELETE CASCADE
 );

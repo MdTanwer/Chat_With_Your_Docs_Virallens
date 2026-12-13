@@ -11,6 +11,7 @@ build/
 .next/
 out/
 coverage/
+apps/web/public/pdf.worker.min.mjs
 *.tsbuildinfo
 next-env.d.ts
 

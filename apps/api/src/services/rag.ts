@@ -2,10 +2,12 @@ import type {
   CitationItem,
   CitationVerification,
   ConversationTurn,
+  FlaggedClaimDetail,
   NumericFact,
   RagTurnResult,
   RankedContextChunk,
   UnitVerificationResult,
+  VerificationStatus,
 } from '@repo/shared';
 import { env } from '../config/env.ts';
 import { logger } from '../config/logger.ts';
@@ -29,6 +31,8 @@ const FULL_ABSTENTION_REGEX =
   /^I\s+(?:do\s+not|don't)\s+have\s+enough\s+(?:information|evidence)[^.!?\n]*[.!?]?$/i;
 const ABBREVIATION_END_REGEX =
   /(?:^|[\s(])(?:dr|mr|mrs|ms|prof|inc|ltd|vs|no|fig|e\.g|i\.e|e|i)$/i;
+const MAX_FLAGGED_CLAIMS = 5;
+const MAX_FLAGGED_EXCERPT_CHARS = 180;
 
 const MULTIPLIER_MAP: Record<string, number> = {
   k: 1_000,
@@ -1061,8 +1065,10 @@ export async function streamVerifiedRagAnswer(params: {
   const citedSet = new Set<number>();
   let anyUnverified = false;
   let anyContradiction = false;
+  let nliUnavailable = false;
   let contradictionReason: string | null = null;
   let firstUnverifiedReason: string | null = null;
+  const flaggedClaims: FlaggedClaimDetail[] = [];
   let pendingTableHeader = false;
   let tableHeaderConsumed = false;
 
@@ -1098,6 +1104,9 @@ export async function streamVerifiedRagAnswer(params: {
     for (const idx of verified.citedIndices) {
       citedSet.add(idx);
     }
+    if (verified.verificationStatus === 'nli_unavailable') {
+      nliUnavailable = true;
+    }
     if (verified.unverified) {
       anyUnverified = true;
       if (!firstUnverifiedReason && verified.reason) {
@@ -1109,6 +1118,24 @@ export async function streamVerifiedRagAnswer(params: {
       if (!contradictionReason && verified.reason) {
         contradictionReason = verified.reason;
       }
+    }
+    if (
+      (verified.unverified || verified.contradictsSource) &&
+      flaggedClaims.length < MAX_FLAGGED_CLAIMS
+    ) {
+      flaggedClaims.push({
+        excerpt: verified.text
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, MAX_FLAGGED_EXCERPT_CHARS),
+        severity: verified.contradictsSource ? 'contradiction' : 'unverified',
+        reason:
+          verified.reason ??
+          (verified.contradictsSource
+            ? 'Claim contradicts cited source'
+            : 'Claim could not be verified'),
+        citedIndices: verified.citedIndices,
+      });
     }
 
     await params.onUnit?.(verified);
@@ -1142,6 +1169,18 @@ export async function streamVerifiedRagAnswer(params: {
     ),
   ];
 
+  const verificationStatus: VerificationStatus = abstained
+    ? 'skipped'
+    : anyContradiction
+      ? 'contradicts_source'
+      : nliUnavailable
+        ? 'nli_unavailable'
+        : anyUnverified
+          ? 'unverified'
+          : params.skipNli
+            ? 'skipped'
+            : 'verified';
+
   return {
     content: trimmedFinal,
     citations,
@@ -1153,5 +1192,7 @@ export async function streamVerifiedRagAnswer(params: {
       ? null
       : contradictionReason ?? firstUnverifiedReason,
     isAutoSummary: false,
+    verificationStatus,
+    flaggedClaims: abstained ? [] : flaggedClaims,
   };
 }

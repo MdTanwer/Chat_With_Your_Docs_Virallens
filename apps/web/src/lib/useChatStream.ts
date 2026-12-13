@@ -182,6 +182,10 @@ export function useChatStream() {
                 typeof parsed.verificationReason === 'string'
                   ? parsed.verificationReason
                   : msg.verificationReason,
+              decisionTrace:
+                parsed.decisionTrace !== undefined
+                  ? parsed.decisionTrace
+                  : msg.decisionTrace,
             }));
             return;
           }
@@ -232,6 +236,12 @@ export function useChatStream() {
               typeof parsed.isAutoSummary === 'boolean'
                 ? parsed.isAutoSummary
                 : msg.isAutoSummary,
+            decisionTrace:
+              parsed.sourceDeleted === true
+                ? null
+                : parsed.decisionTrace !== undefined
+                  ? parsed.decisionTrace
+                  : msg.decisionTrace,
           }));
         };
 

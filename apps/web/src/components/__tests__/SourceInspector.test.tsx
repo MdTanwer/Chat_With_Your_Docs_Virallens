@@ -1,6 +1,22 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CitationItem } from '@repo/shared';
+import type { CitationItem, PdfPageViewerProps } from '@repo/shared';
+
+vi.mock('../PdfPageViewer', () => ({
+  PdfPageViewer: ({
+    documentId,
+    versionId,
+    initialPage,
+  }: PdfPageViewerProps) => (
+    <div
+      data-testid="mock-pdf-viewer"
+      data-doc-id={documentId}
+      data-version-id={versionId ?? ''}
+      data-page={initialPage ?? ''}
+    />
+  ),
+}));
+
 import { SourceInspector } from '../SourceInspector';
 
 const baseCitation: CitationItem = {
@@ -29,6 +45,14 @@ describe('SourceInspector', () => {
     expect(screen.getByText('Page 7')).toBeTruthy();
     expect(screen.getByText('Financials > Q4')).toBeTruthy();
     expect(screen.getByText('Revenue rose to $42M in Q4.')).toBeTruthy();
+
+    const pdfViewer = screen.getByTestId('mock-pdf-viewer');
+    expect(pdfViewer.getAttribute('data-doc-id')).toBe('doc-1');
+    expect(pdfViewer.getAttribute('data-version-id')).toBe('ver-1');
+    expect(pdfViewer.getAttribute('data-page')).toBe('7');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Excerpt Only' }));
+    expect(screen.queryByTestId('mock-pdf-viewer')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close drawer' }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -64,5 +88,6 @@ describe('SourceInspector', () => {
       screen.getByText('The source document for this citation was deleted by its owner.')
     ).toBeTruthy();
     expect(screen.getByText('[Source deleted]')).toBeTruthy();
+    expect(screen.queryByTestId('mock-pdf-viewer')).toBeNull();
   });
 });

@@ -98,6 +98,7 @@ export interface ChatMessage {
   contradictsSource?: boolean;
   verificationReason?: string | null;
   isAutoSummary?: boolean;
+  decisionTrace?: DecisionTrace | null;
   citations: CitationItem[];
   createdAt: string;
 }
@@ -299,6 +300,18 @@ export interface RetryableDocumentVersion {
   title: string;
 }
 
+export interface DocumentVersionFileRecord {
+  documentId: string;
+  versionId: string;
+  versionNumber: number;
+  originalFilename: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  pageCount: number | null;
+  storageKey: string;
+  isActive: boolean;
+}
+
 export interface ActivateVersionWithChunksParams {
   userId: string;
   documentId: string;
@@ -341,6 +354,7 @@ export interface MessageRow {
   contradicts_source: boolean;
   verification_reason: string | null;
   is_auto_summary: boolean;
+  decision_trace?: DecisionTrace | null;
   citations: CitationItem[] | unknown;
   created_at: Date;
 }
@@ -356,6 +370,7 @@ export interface CreateMessageParams {
   contradictsSource?: boolean;
   verificationReason?: string | null;
   isAutoSummary?: boolean;
+  decisionTrace?: DecisionTrace | null;
   citedDocumentIds?: string[];
   citations?: CitationItem[];
 }
@@ -405,6 +420,7 @@ export interface ChatStreamEventPayload {
   contradictsSource?: boolean;
   verificationReason?: string;
   isAutoSummary?: boolean;
+  decisionTrace?: DecisionTrace | null;
   message?: string;
   error?: string;
 }
@@ -473,6 +489,21 @@ export interface SafeMarkdownProps {
 export interface SourceInspectorProps {
   citation: CitationItem | null;
   onClose: () => void;
+}
+
+export interface PdfPageViewerProps {
+  documentId: string;
+  versionId?: string | null;
+  initialPage?: number | null;
+  highlightText?: string | null;
+  documentTitle: string;
+}
+
+export interface DecisionTracePanelProps {
+  trace: DecisionTrace;
+  citations: CitationItem[];
+  defaultExpanded?: boolean;
+  onInspectCitation: (citation: CitationItem) => void;
 }
 
 export interface UploadModalProps {
@@ -582,6 +613,7 @@ export type RetrievalOutcome =
       reason: string;
       maxRerankScore: number;
       maxCosineSimilarity: number;
+      scopeDocCount?: number;
     }
   | {
       kind: 'context';
@@ -589,6 +621,7 @@ export type RetrievalOutcome =
       rerankerUsed: boolean;
       maxRerankScore: number;
       maxCosineSimilarity: number;
+      scopeDocCount?: number;
     };
 
 export interface RetrieveContextOptions {
@@ -653,6 +686,36 @@ export interface UnitVerificationResult {
   citationVerifications?: CitationVerification[];
 }
 
+export type DecisionOutcome =
+  | 'answered'
+  | 'abstained'
+  | 'auto_summary'
+  | 'clarification'
+  | 'no_ready_documents';
+
+export interface FlaggedClaimDetail {
+  excerpt: string;
+  severity: 'contradiction' | 'unverified';
+  reason: string;
+  citedIndices: number[];
+}
+
+export interface DecisionTrace {
+  outcome: DecisionOutcome;
+  rewrittenQuery?: string | null;
+  scopeDocCount: number;
+  chunksRetrieved: number;
+  chunksCited: number;
+  rerankerUsed: boolean;
+  topRelevanceScore?: number | null;
+  abstentionReason?: string | null;
+  verification: {
+    status: VerificationStatus;
+    nliEnabled: boolean;
+    flaggedClaims: FlaggedClaimDetail[];
+  };
+}
+
 export interface RagTurnResult {
   content: string;
   citations: CitationItem[];
@@ -662,4 +725,7 @@ export interface RagTurnResult {
   contradictsSource: boolean;
   verificationReason: string | null;
   isAutoSummary: boolean;
+  verificationStatus?: VerificationStatus;
+  flaggedClaims?: FlaggedClaimDetail[];
+  decisionTrace?: DecisionTrace | null;
 }

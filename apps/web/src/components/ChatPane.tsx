@@ -20,6 +20,7 @@ import {
   StopIcon,
   TrashIcon,
 } from '@/components/icons';
+import { DecisionTracePanel } from '@/components/DecisionTracePanel';
 import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -399,6 +400,14 @@ export function ChatPane({
                             </button>
                           )}
                         </div>
+                      )}
+
+                      {msg.decisionTrace && !msg.sourceDeleted && (
+                        <DecisionTracePanel
+                          trace={msg.decisionTrace}
+                          citations={msg.citations}
+                          onInspectCitation={onInspectCitation}
+                        />
                       )}
                     </div>
                   </div>

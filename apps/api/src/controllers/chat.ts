@@ -5,6 +5,7 @@ import {
   type ChatStreamEventPayload,
   type CitationItem,
   type ConversationTurn,
+  type DecisionTrace,
   type RagTurnResult,
 } from '@repo/shared';
 import { logger } from '../config/logger.ts';
@@ -178,6 +179,10 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
     const searchQuery = await rewriteFollowUpQuery(question, history, {
       signal: abortController.signal,
     });
+    const rewrittenQuery =
+      searchQuery.trim().toLowerCase() !== question.trim().toLowerCase()
+        ? searchQuery.trim()
+        : null;
     const outcome = await retrieveContext({
       userId,
       query: searchQuery,
@@ -189,6 +194,20 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
     }
 
     if (outcome.kind === 'no_ready_documents') {
+      const trace: DecisionTrace = {
+        outcome: 'no_ready_documents',
+        rewrittenQuery,
+        scopeDocCount: 0,
+        chunksRetrieved: 0,
+        chunksCited: 0,
+        rerankerUsed: false,
+        abstentionReason: NO_READY_DOCS_MESSAGE,
+        verification: {
+          status: 'skipped',
+          nliEnabled: false,
+          flaggedClaims: [],
+        },
+      };
       turnResult = {
         content: NO_READY_DOCS_MESSAGE,
         citations: [],
@@ -198,6 +217,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         contradictsSource: false,
         verificationReason: null,
         isAutoSummary: false,
+        decisionTrace: trace,
       };
       await writeSseEvent(
         res,
@@ -207,12 +227,26 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
           content: NO_READY_DOCS_MESSAGE,
           abstained: true,
           citations: [],
+          decisionTrace: trace,
         },
         abortController.signal
       );
     } else if (outcome.kind === 'multi_doc_summary_clarify') {
       const titles = outcome.documents.map((d) => `- ${d.title}`).join('\n');
       const clarifyContent = `You have multiple documents in scope. Please select the document you want summarized in the sidebar:\n\n${titles}`;
+      const trace: DecisionTrace = {
+        outcome: 'clarification',
+        rewrittenQuery,
+        scopeDocCount: outcome.documents.length,
+        chunksRetrieved: 0,
+        chunksCited: 0,
+        rerankerUsed: false,
+        verification: {
+          status: 'skipped',
+          nliEnabled: false,
+          flaggedClaims: [],
+        },
+      };
       turnResult = {
         content: clarifyContent,
         citations: [],
@@ -222,6 +256,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         contradictsSource: false,
         verificationReason: null,
         isAutoSummary: false,
+        decisionTrace: trace,
       };
       await writeSseEvent(
         res,
@@ -240,6 +275,19 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         outcome.document.summary,
         outcome.document.topics
       );
+      const trace: DecisionTrace = {
+        outcome: 'auto_summary',
+        rewrittenQuery,
+        scopeDocCount: 1,
+        chunksRetrieved: 0,
+        chunksCited: 0,
+        rerankerUsed: false,
+        verification: {
+          status: 'skipped',
+          nliEnabled: false,
+          flaggedClaims: [],
+        },
+      };
       turnResult = {
         content: summaryContent,
         citations: [],
@@ -249,6 +297,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         contradictsSource: false,
         verificationReason: null,
         isAutoSummary: true,
+        decisionTrace: trace,
       };
       await writeSseEvent(
         res,
@@ -266,6 +315,26 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         outcome.reason && outcome.reason.trim().length > 0
           ? STREAM_ABSTENTION_MESSAGE
           : ABSTENTION_RESPONSE;
+      const trace: DecisionTrace = {
+        outcome: 'abstained',
+        rewrittenQuery,
+        scopeDocCount: outcome.scopeDocCount ?? (documentIds?.length ?? 0),
+        chunksRetrieved: 0,
+        chunksCited: 0,
+        rerankerUsed: outcome.maxRerankScore > 0,
+        topRelevanceScore:
+          outcome.maxRerankScore > 0
+            ? outcome.maxRerankScore
+            : outcome.maxCosineSimilarity,
+        abstentionReason:
+          outcome.reason?.trim() ||
+          'Retrieved passages did not meet confidence thresholds.',
+        verification: {
+          status: 'skipped',
+          nliEnabled: false,
+          flaggedClaims: [],
+        },
+      };
       turnResult = {
         content: reasonText,
         citations: [],
@@ -275,6 +344,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         contradictsSource: false,
         verificationReason: outcome.reason,
         isAutoSummary: false,
+        decisionTrace: trace,
       };
       await writeSseEvent(
         res,
@@ -284,6 +354,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
           content: reasonText,
           abstained: true,
           citations: [],
+          decisionTrace: trace,
         },
         abortController.signal
       );
@@ -357,6 +428,42 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         return;
       }
 
+      const fallbackStatus = turnResult.abstained
+        ? 'skipped'
+        : turnResult.contradictsSource
+          ? 'contradicts_source'
+          : turnResult.unverified
+            ? 'unverified'
+            : 'verified';
+      const verificationStatus = turnResult.verificationStatus ?? fallbackStatus;
+
+      const contextTrace: DecisionTrace = {
+        outcome: turnResult.abstained ? 'abstained' : 'answered',
+        rewrittenQuery,
+        scopeDocCount:
+          outcome.scopeDocCount ??
+          new Set(outcome.chunks.map((c) => c.documentId)).size,
+        chunksRetrieved: outcome.chunks.length,
+        chunksCited: turnResult.citations.length,
+        rerankerUsed: outcome.rerankerUsed,
+        topRelevanceScore: outcome.rerankerUsed
+          ? outcome.maxRerankScore
+          : outcome.maxCosineSimilarity,
+        ...(turnResult.abstained
+          ? {
+              abstentionReason:
+                turnResult.verificationReason ??
+                'Model determined the retrieved passages did not contain sufficient evidence.',
+            }
+          : {}),
+        verification: {
+          status: verificationStatus,
+          nliEnabled: verificationStatus !== 'skipped',
+          flaggedClaims: turnResult.flaggedClaims ?? [],
+        },
+      };
+      turnResult = { ...turnResult, decisionTrace: contextTrace };
+
       if (turnResult.abstained) {
         await writeSseEvent(
           res,
@@ -366,6 +473,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
             content: turnResult.content,
             abstained: true,
             citations: [],
+            decisionTrace: contextTrace,
           },
           abortController.signal
         );
@@ -410,6 +518,8 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
   let contentToBroadcast = finalTurn.content;
   let citationsToBroadcast = finalTurn.citations;
   let sourceDeleted = false;
+  let decisionTraceToBroadcast: DecisionTrace | null =
+    finalTurn.decisionTrace ?? null;
 
   if (finalTurn.content.length > 0) {
     try {
@@ -432,6 +542,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
           const deletedSet = new Set(deletedRes.rows.map((r) => r.id));
           if (deletedSet.size > 0) {
             sourceDeleted = true;
+            decisionTraceToBroadcast = null;
             contentToBroadcast = DELETED_SOURCE_CONTENT;
             citationsToBroadcast = finalTurn.citations.map((cit) =>
               cit.documentId && deletedSet.has(cit.documentId)
@@ -469,6 +580,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
             ? null
             : finalTurn.verificationReason,
           isAutoSummary: finalTurn.isAutoSummary,
+          decisionTrace: decisionTraceToBroadcast,
           citedDocumentIds: citedDocIdsToSave,
           citations: citationsToBroadcast,
         });
@@ -529,6 +641,7 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         ? undefined
         : (finalTurn.verificationReason ?? undefined),
       isAutoSummary: finalTurn.isAutoSummary,
+      decisionTrace: decisionTraceToBroadcast,
     },
     abortController.signal
   );

@@ -109,6 +109,12 @@ export const api = {
         method: 'GET',
       });
     },
+    fileUrl(documentId: string, versionId?: string | null): string {
+      const base = `/api/documents/${encodeURIComponent(documentId)}/file`;
+      return versionId
+        ? `${base}?versionId=${encodeURIComponent(versionId)}`
+        : base;
+    },
     upload(
       file: File,
       onProgress?: (percent: number) => void

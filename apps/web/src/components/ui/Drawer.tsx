@@ -7,11 +7,18 @@ export interface DrawerProps {
   open: boolean;
   title: string;
   onClose: () => void;
+  widthClassName?: string;
   children: ReactNode;
 }
 
 /** Custom reusable Tailwind Drawer primitive with Escape and backdrop dismissal. */
-export function Drawer({ open, title, onClose, children }: DrawerProps) {
+export function Drawer({
+  open,
+  title,
+  onClose,
+  widthClassName = 'max-w-md',
+  children,
+}: DrawerProps) {
   useEffect(() => {
     if (!open) return;
     function handleKeyDown(event: KeyboardEvent) {
@@ -37,7 +44,9 @@ export function Drawer({ open, title, onClose, children }: DrawerProps) {
         }
       }}
     >
-      <div className="flex h-full w-full max-w-md flex-col border-l border-slate-200/90 bg-white shadow-2xl shadow-slate-900/15">
+      <div
+        className={`flex h-full w-full ${widthClassName} flex-col border-l border-slate-200/90 bg-white shadow-2xl shadow-slate-900/15`}
+      >
         <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4">
           <h2 className="text-sm font-semibold tracking-tight text-slate-900">
             {title}

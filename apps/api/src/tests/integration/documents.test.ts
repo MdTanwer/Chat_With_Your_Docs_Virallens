@@ -495,4 +495,114 @@ describe('/api/documents integration', () => {
     });
     expect(cutover).toEqual({ activated: true });
   });
+
+  it('streams PDF bytes via GET /api/documents/:id/file with tenant, version, and delete isolation', async () => {
+    const parseBinary: Parameters<request.Test['parse']>[0] = (
+      stream,
+      callback
+    ) => {
+      const chunks: Buffer[] = [];
+      stream.on('data', (chunk: Buffer | string) => {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      });
+      stream.on('end', () => callback(null, Buffer.concat(chunks)));
+      stream.on('error', (err: Error) => callback(err, Buffer.alloc(0)));
+    };
+
+    const v1Buf = await createPdfBuffer(1);
+    const v2Buf = await createPdfBuffer(2);
+
+    const upV1 = await request(app)
+      .post('/api/documents/upload')
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Cookie', cookiesA)
+      .attach('file', v1Buf, {
+        filename: 'contract-file-test.pdf',
+        contentType: 'application/pdf',
+      });
+    expect(upV1.status).toBe(201);
+    const docId = upV1.body.document.id as string;
+    uploadedDocIds.push({ userId: userAId, documentId: docId });
+
+    const detailV1 = await request(app)
+      .get(`/api/documents/${docId}`)
+      .set('Cookie', cookiesA);
+    expect(detailV1.status).toBe(200);
+    const v1Id = detailV1.body.versions[0].id as string;
+
+    // 1. Unauthenticated access -> 401
+    const unauthRes = await request(app).get(`/api/documents/${docId}/file`);
+    expect(unauthRes.status).toBe(401);
+
+    // 2. Invalid IDs -> 400
+    const badDocId = await request(app)
+      .get('/api/documents/not-a-uuid/file')
+      .set('Cookie', cookiesA);
+    expect(badDocId.status).toBe(400);
+
+    const badVerId = await request(app)
+      .get(`/api/documents/${docId}/file?versionId=not-a-uuid`)
+      .set('Cookie', cookiesA);
+    expect(badVerId.status).toBe(400);
+
+    // 3. Owner downloads v1 PDF with private/no-store headers and exact bytes
+    const fileV1Res = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Cookie', cookiesA)
+      .buffer(true)
+      .parse(parseBinary);
+    expect(fileV1Res.status).toBe(200);
+    expect(fileV1Res.headers['content-type']).toContain('application/pdf');
+    expect(fileV1Res.headers['cache-control']).toBe('private, no-store');
+    expect(fileV1Res.headers['x-content-type-options']).toBe('nosniff');
+    expect(fileV1Res.headers['x-document-version']).toBe('1');
+    expect(Buffer.compare(fileV1Res.body as Buffer, v1Buf)).toBe(0);
+
+    // 4. Upload v2 and verify ?versionId=v1Id still fetches exact v1 bytes while default returns v2
+    const upV2 = await request(app)
+      .post(`/api/documents/${docId}/versions`)
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Cookie', cookiesA)
+      .attach('file', v2Buf, {
+        filename: 'contract-file-test-v2.pdf',
+        contentType: 'application/pdf',
+      });
+    expect(upV2.status).toBe(201);
+
+    const defaultLatestRes = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Cookie', cookiesA)
+      .buffer(true)
+      .parse(parseBinary);
+    expect(defaultLatestRes.status).toBe(200);
+    expect(defaultLatestRes.headers['x-document-version']).toBe('2');
+    expect(Buffer.compare(defaultLatestRes.body as Buffer, v2Buf)).toBe(0);
+
+    const specificV1Res = await request(app)
+      .get(`/api/documents/${docId}/file?versionId=${v1Id}`)
+      .set('Cookie', cookiesA)
+      .buffer(true)
+      .parse(parseBinary);
+    expect(specificV1Res.status).toBe(200);
+    expect(specificV1Res.headers['x-document-version']).toBe('1');
+    expect(Buffer.compare(specificV1Res.body as Buffer, v1Buf)).toBe(0);
+
+    // 5. Cross-tenant user B -> 404
+    const crossTenantRes = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Cookie', cookiesB);
+    expect(crossTenantRes.status).toBe(404);
+
+    // 6. Soft-delete immediately blocks file access -> 404
+    const delRes = await request(app)
+      .delete(`/api/documents/${docId}`)
+      .set('Origin', ALLOWED_ORIGIN)
+      .set('Cookie', cookiesA);
+    expect(delRes.status).toBe(204);
+
+    const afterDeleteRes = await request(app)
+      .get(`/api/documents/${docId}/file`)
+      .set('Cookie', cookiesA);
+    expect(afterDeleteRes.status).toBe(404);
+  });
 });

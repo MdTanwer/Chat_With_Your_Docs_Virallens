@@ -11,6 +11,7 @@ import type {
   DocumentStatus,
   DocumentSummaryItem,
   DocumentSummaryRow,
+  DocumentVersionFileRecord,
   DocumentVersionItem,
   DocumentVersionRow,
   RetryableDocumentVersion,
@@ -148,6 +149,75 @@ export async function getDocumentWithVersions(
     return {
       document: toDocumentSummary(docRow),
       versions: versionsRes.rows.map(toDocumentVersion),
+    };
+  });
+}
+
+export async function getDocumentVersionFileForUser(
+  userId: string,
+  documentId: string,
+  versionId?: string
+): Promise<DocumentVersionFileRecord | null> {
+  return withTenantDb(userId, async (client) => {
+    const query = versionId
+      ? `SELECT
+           d.id AS document_id,
+           dv.id AS version_id,
+           dv.version_number,
+           dv.original_filename,
+           dv.mime_type,
+           dv.file_size_bytes,
+           dv.page_count,
+           dv.storage_key,
+           dv.is_active
+         FROM documents d
+         JOIN document_versions dv
+           ON dv.document_id = d.id AND dv.user_id = d.user_id
+         WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL AND dv.id = $3
+         LIMIT 1`
+      : `SELECT
+           d.id AS document_id,
+           dv.id AS version_id,
+           dv.version_number,
+           dv.original_filename,
+           dv.mime_type,
+           dv.file_size_bytes,
+           dv.page_count,
+           dv.storage_key,
+           dv.is_active
+         FROM documents d
+         JOIN document_versions dv
+           ON dv.document_id = d.id AND dv.user_id = d.user_id
+         WHERE d.id = $1 AND d.user_id = $2 AND d.deleted_at IS NULL
+         ORDER BY dv.is_active DESC, dv.version_number DESC
+         LIMIT 1`;
+
+    const params = versionId ? [documentId, userId, versionId] : [documentId, userId];
+    const { rows } = await client.query<{
+      document_id: string;
+      version_id: string;
+      version_number: number;
+      original_filename: string;
+      mime_type: string;
+      file_size_bytes: string | number;
+      page_count: number | null;
+      storage_key: string;
+      is_active: boolean;
+    }>(query, params);
+
+    const row = rows[0];
+    if (!row) return null;
+
+    return {
+      documentId: row.document_id,
+      versionId: row.version_id,
+      versionNumber: row.version_number,
+      originalFilename: row.original_filename,
+      mimeType: row.mime_type,
+      fileSizeBytes: Number(row.file_size_bytes),
+      pageCount: row.page_count,
+      storageKey: row.storage_key,
+      isActive: row.is_active,
     };
   });
 }
@@ -585,6 +655,7 @@ export async function softDeleteDocumentAndMaskCitations(
       `WITH updated_msgs AS (
          UPDATE messages
          SET source_deleted = TRUE,
+             decision_trace = NULL,
              content = CASE
                WHEN role = 'assistant' THEN '[Answer removed because a source document was deleted]'
                ELSE content
