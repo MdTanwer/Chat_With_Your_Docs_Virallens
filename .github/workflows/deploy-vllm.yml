@@ -1,1 +1,1 @@
-# Cloud Run vLLM CI/CD pipeline will continue in V2.
+# Cloud Run L4 (vLLM) is not used in V1 due to infrastructure constraints; this pipeline should be used in V2.

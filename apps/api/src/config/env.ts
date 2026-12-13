@@ -53,7 +53,9 @@ const EnvSchema = z.object({
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(10_000),
   JSON_BODY_LIMIT: z.string().min(1).default('1mb'),
   LLM_BASE_URL: z.string().url().optional(),
-  LLM_AUTH_MODE: z.enum(['api-key', 'gcp-iam']).optional(),
+  // V2 (Deferred): Cloud Run L4 (vLLM) 'gcp-iam' auth is not used in V1; should be used in V2.
+  // LLM_AUTH_MODE: z.enum(['api-key', 'gcp-iam']).optional(),
+  LLM_AUTH_MODE: z.enum(['api-key']).optional(),
   LLM_API_KEY: z.string().optional(),
   LLM_MODEL: z.string().min(1).optional(),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(120_000),
@@ -130,7 +132,8 @@ export type AppEnv = Omit<
   ALLOWED_ORIGIN: string;
   COOKIE_SECURE: boolean;
   LLM_BASE_URL: string;
-  LLM_AUTH_MODE: 'api-key' | 'gcp-iam';
+  // V2 (Deferred): 'gcp-iam' for Cloud Run L4 (vLLM) should be re-enabled in V2.
+  LLM_AUTH_MODE: 'api-key';
   LLM_MODEL: string;
   ONNX_POOL_SIZE: number;
   allowedOrigins: string[];
@@ -175,18 +178,22 @@ const cookieSecure =
     ? parsed.data.COOKIE_SECURE === 'true'
     : isProd;
 
-const llmBaseUrl =
-  parsed.data.LLM_BASE_URL ?? (isProd ? '' : 'http://127.0.0.1:11434/v1');
+const llmBaseUrl = parsed.data.LLM_BASE_URL ?? 'http://127.0.0.1:11434/v1';
 
-if (!llmBaseUrl) {
-  console.error(
-    'Invalid environment configuration: LLM_BASE_URL is required in production (Cloud Run vLLM URL)'
-  );
-  process.exit(1);
-}
+// V2 (Deferred): Cloud Run L4 (vLLM) is not used in V1; should be used in V2.
+// const llmBaseUrl =
+//   parsed.data.LLM_BASE_URL ?? (isProd ? '' : 'http://127.0.0.1:11434/v1');
+// if (!llmBaseUrl) {
+//   console.error(
+//     'Invalid environment configuration: LLM_BASE_URL is required in production (Cloud Run vLLM URL)'
+//   );
+//   process.exit(1);
+// }
+// const llmAuthMode = parsed.data.LLM_AUTH_MODE ?? (isProd ? 'gcp-iam' : 'api-key');
+// const llmModel = parsed.data.LLM_MODEL ?? (isProd ? 'Qwen/Qwen3-8B' : 'qwen3:4b-instruct');
 
-const llmAuthMode = parsed.data.LLM_AUTH_MODE ?? (isProd ? 'gcp-iam' : 'api-key');
-const llmModel = parsed.data.LLM_MODEL ?? (isProd ? 'Qwen/Qwen3-8B' : 'qwen3:4b-instruct');
+const llmAuthMode = parsed.data.LLM_AUTH_MODE ?? 'api-key';
+const llmModel = parsed.data.LLM_MODEL ?? 'qwen3:4b-instruct';
 const onnxPoolSize = parsed.data.ONNX_POOL_SIZE ?? (isProd ? 2 : 1);
 
 export const env: AppEnv = {

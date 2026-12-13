@@ -17,7 +17,7 @@ export type {
 };
 
 // 400–450 token target leaves headroom under BGE's 512-token limit (for metadata prefix)
-// while keeping chunks compact and compatible with vLLM (Qwen/Qwen3-8B).
+// while keeping chunks compact for local Ollama V1 (and Cloud Run vLLM in V2).
 const DEFAULT_PROSE_TARGET_TOKENS = 425;
 const DEFAULT_PROSE_OVERLAP_TOKENS = 60;
 const DEFAULT_TABLE_MAX_TOKENS = 200;

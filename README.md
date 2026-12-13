@@ -73,20 +73,18 @@ Every quote from early users in the product brief maps directly to a concrete en
 - **Native PostgreSQL & `pgvector` Features**: The schema relies on `VECTOR(768)` columns, HNSW indexes (`vector_cosine_ops`), `GENERATED ALWAYS AS ... STORED` `TSVECTOR` columns with GIN indexes, partial unique indexes (`WHERE is_active = TRUE`), and composite foreign keys `(id, user_id)`. ORMs such as Prisma do not natively model or migrate these without falling back to raw SQL.
 - **Repository Isolation & Pool Control**: All SQL is already encapsulated in `apps/api/src/repositories/`, giving us direct control over hybrid search queries and connection pool lifetimes (ensuring connections are never held open during LLM SSE streaming).
 
-### Why `vLLM` Instead of Raw Hugging Face `transformers`
-- **Continuous Batching & PagedAttention**: `vLLM` batches concurrent streaming requests dynamically and manages KV-cache memory in non-contiguous pages, delivering much higher throughput and lower tail latency on a single 24 GB L4 GPU than raw `transformers` (`model.generate()`), which processes requests sequentially or wastes VRAM on padded batches.
-- **Drop-In OpenAI-Compatible SSE API**: `vLLM` exposes a production `/v1/chat/completions` streaming endpoint out of the box, so `apps/api` talks to it via the standard `openai` SDK with zero custom Python FastAPI/streaming wrapper code to maintain.
-- **Cloud Run Startup & Memory Efficiency**: Running with `--enforce-eager` skips slow CUDA-graph compilation on cold starts while maximizing available VRAM for context length (`--max-model-len 16384`).
-- **Client Budget & Requirements Dependent**: Ultimately, the choice of inference runtime and hosting (self-hosted `vLLM` on Cloud Run L4 vs. lightweight `transformers`/CPU setups vs. managed LLM APIs) depends on the client's budget, expected concurrency, latency targets, and data-privacy requirements—our `LLM_BASE_URL` abstraction lets you swap providers without changing application logic.
-- **Local Dev vs. Production Cost Split**: Local development uses the **Hugging Face Inference API** (`https://router.huggingface.co/v1`) to avoid Cloud Run L4 GPU costs during development, while production runs **self-hosted `vLLM` on Google Cloud Run (L4 GPU)**.
+### V1 Local LLM (`Ollama`) & Planned V2 `vLLM` (Cloud Run L4 GPU)
+- **V1 Synthesis (Local Ollama `qwen3:4b-instruct`)**: Because Cloud Run L4 GPU infrastructure is not provisioned for V1, **Cloud Run L4 (`vllm` / `gcp-iam` OIDC) is commented out in `apps/api/src/services/llm.ts` and `apps/api/src/config/env.ts` and deferred to V2**. V1 runs locally via `compose/ollama.yml` (`qwen3:4b-instruct`, `reasoning_effort: 'none'`).
+- **Why `vLLM` Should Be Used in V2 (Deferred)**:
+  - **Continuous Batching & PagedAttention**: In V2 production, `vLLM` on a 24 GB L4 GPU batches concurrent streaming requests dynamically via `/v1/chat/completions`, eliminating raw `transformers` sequential bottlenecks.
+  - **Drop-In Swap via `LLM_BASE_URL`**: Switching from local V1 Ollama to V2 Cloud Run `vLLM` (`Qwen/Qwen3-8B`) requires zero application logic changes—just re-enabling the commented `gcp-iam` OIDC path in `llm.ts` / `env.ts`.
 
 ### Runtime Checks (Local V1)
 1. **Single-Process API + Worker**: Express starts `pg-boss` workers in the same Node process (graceful shutdown on `SIGTERM`), sharing the local `uploads` directory, while CPU ONNX inference runs in a pre-loaded `worker_threads` pool so the HTTP event loop never stalls.
 2. **Proxy & Rate Limiting**: Express sets `app.set('trust proxy', 1)` (`TRUST_PROXY_HOPS`) behind the Next.js `/api/*` proxy (or a V2 reverse proxy in production). Authenticated limits (`/chat`, `/upload`) are keyed by `req.user.id`; IP limits apply only to `/api/auth/*`.
 3. **Upload Size**: Express/Multer enforces the `20 MB` (`MAX_FILE_SIZE_MB`) PDF upload limit along with `%PDF-` magic-byte and `MAX_PAGES_PER_FILE=100` checks.
 4. **SSE Streaming**: `apps/api` sets `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, and `res.flushHeaders()` for `/api/conversations/*/chat`, with Next.js `proxyTimeout: 180_000` in `apps/web/next.config.ts`.
-5. **Cloud Run `vllm` Cold-Start & IAM Auth**: `vllm` is deployed with `--no-allow-unauthenticated` (and `--ingress=internal` with VPC egress or IAM OIDC `IdTokenClient`), `--enforce-eager` (avoids >5 min CUDA-graph compile timeouts), weights baked or mounted via GCS FUSE, a generous startup probe, and a `120s` Express LLM client timeout (`--min-instances=1` enabled during active evaluation windows).
-6. **Private & Sandboxed `docling-serve` Readiness**: `docling` runs pinned (`docling >= 2.131.0`, `docling-core >= 2.48.4`) on an isolated `internal: true` Docker network (no internet, no route to Postgres or `169.254.169.254`) with strict resource/sandbox limits (`mem_limit: 4g`, `cpus: '2.0'`, `pids_limit: 128`, `read_only: true` + bounded `tmpfs`, `no-new-privileges:true`, `DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1`) and healthcheck readiness verified before `api` processes ingestion jobs.
+5. **Private & Sandboxed `docling-serve` Readiness**: `docling` runs pinned (`docling >= 2.131.0`, `docling-core >= 2.48.4`) with strict resource/sandbox limits (`mem_limit: 4g`, `cpus: '2.0'`, `pids_limit: 128`, `no-new-privileges:true`, `DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1`) and healthcheck readiness verified before `api` processes ingestion jobs.
 
 ---
 
@@ -104,7 +102,7 @@ Every quote from early users in the product brief maps directly to a concrete en
    - Every tenant query (API and worker) runs inside `withTenantDb(userId, fn)` (`BEGIN` → `SET LOCAL app.current_user_id` → query → `COMMIT`) AND includes an explicit `WHERE user_id = $1` for optimal query planning.
    - **Traversal-Safe Disk Storage & Content-Free Errors/Logs**: `original_filename` never touches disk paths—files are written solely to UUID paths (`/data/uploads/<userId>/<documentId>/<versionId>.pdf`) verified with `path.resolve` containment checks. Raw embedding vectors (mitigating OWASP LLM08/LLM09 inversion), chunk text, SQL, and stack traces are never returned in HTTP `5xx` bodies or stdout logs.
 3. **100% Private Data Residency (Zero External AI or Parsing APIs)**:
-   - **Zero third-party SaaS processors**: Every component runs strictly inside our private GCP project — `docling-serve` (PDF table parsing + OCR), ONNX embeddings (`Xenova/bge-base-en-v1.5`), ONNX reranking (`Xenova/bge-reranker-base`), and ONNX citation NLI (`Xenova/nli-deberta-v3-small`) run on our Compute Engine VM; synthesis (`vllm` + `Qwen/Qwen3-8B`) runs in our private, IAM-authenticated Cloud Run GPU service (`--no-allow-unauthenticated`) in the same GCP region.
+   - **Zero third-party SaaS processors**: Every component runs strictly on-host in V1 (`docling-serve`, ONNX `bge-base-en-v1.5` / `bge-reranker-base` / `nli-deberta-v3-small`, and local `ollama` `qwen3:4b-instruct`). Cloud Run L4 `vllm` (`Qwen/Qwen3-8B` with IAM OIDC) is deferred to V2.
    - No user PDF, extracted chunk, or chat question is ever transmitted to OpenAI, Anthropic, Cohere, LlamaParse, or any external third-party API.
 
 ---
@@ -130,7 +128,7 @@ Sanitize (Unicode strip + prompt injection heuristic flag)
 Local ONNX Embeddings (Xenova/bge-base-en-v1.5, validate 768 dims)
   │
   ▼  6. Check deleted_at IS NULL
-Auto-Summary, Topics & 3 Starter Questions (self-hosted vLLM Qwen3-8B on Cloud Run)
+Auto-Summary, Topics & 3 Starter Questions (local Ollama qwen3:4b-instruct in V1; vLLM in V2)
   │
   ▼  7. ACID Tx (withTenantDb): verify not deleted & version order, upsert chunks, atomic cutover
 Ready (is_active = true)
@@ -152,7 +150,7 @@ Key safeguards:
    - Pinned for V1 to **`Xenova/bge-base-en-v1.5`** (`VECTOR(768)`, L2-normalized, pre-cached in Docker/`hf_cache`, runs in our Node.js `worker_threads` ONNX pool on CPU with 0 GB GPU VRAM).
    - Prepends BGE's retrieval instruction (`"Represent this sentence for searching relevant passages: "`) to **search queries only** (never to document chunks).
    - **Dimension & Model Consistency**: Every vector is validated (`vec.length === 768`) before DB insert or query; `embedding_model` is stored on `document_versions`; and the API runs a **startup check** that fails fast if any ready version in the DB was indexed with a different `embedding_model`, preventing incompatible embedding spaces from ever being mixed in the same HNSW index.
-6. **Internal Service & Worker Resilience**: Explicit timeouts, `maxRetries`, and backoff + jitter on internal HTTP calls (`docling-serve`, Cloud Run `vllm`), idempotent `ON CONFLICT (version_id, chunk_index)` chunk upserts, `pg-boss` (`retryLimit: 3`, `retryBackoff: true`, `expireInSeconds: 1800`), and a **Retry** button on failed documents in the UI.
+6. **Internal Service & Worker Resilience**: Explicit timeouts, `maxRetries`, and backoff + jitter on internal HTTP calls (`docling-serve`, local `ollama` / V2 `vllm`), idempotent `ON CONFLICT (version_id, chunk_index)` chunk upserts, `pg-boss` (`retryLimit: 3`, `retryBackoff: true`, `expireInSeconds: 1800`), and a **Retry** button on failed documents in the UI.
 
 ---
 
@@ -171,7 +169,7 @@ Key safeguards:
 // Phase 1: Short DB transaction (connection released immediately)
 const ctx = await withTenantDb(userId, tx => retrieveContext(tx, params));
 
-// Phase 2: Local ONNX rerank + Cloud Run vLLM + ONNX NLI SSE streaming (ZERO DB connections held)
+// Phase 2: Local ONNX rerank + local Ollama (V1) / Cloud Run vLLM (V2) + ONNX NLI SSE streaming (ZERO DB connections held)
 const result = await rerankAndStreamAnswer(ctx, res);
 
 // Phase 3: Short DB transaction (save turn + increment daily_usage counter)
@@ -562,7 +560,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 | **S3 / GCS / R2 Object Storage** | API and worker share the `uploads` Docker volume on one VM, so V1 needs no bucket, credentials or signed URLs. GCS is the V2 step for multiple machines. |
 | **Managed Hosting for App & DB (Vercel, Railway, Render, Neon, Supabase, Cloud Run API, Cloud SQL)** | Stateful app services (`web`, `api`, `postgres`, `docling`, `uploads`) stay together on a single host/VM so `pgvector`, `pg-boss`, and disk uploads stay simple with zero split-origin/CORS issues; V2 adds reverse proxy / TLS termination and Cloud Run `vllm`. |
 | **External SaaS Parsers & Rerankers (`LlamaParse`, `Cohere`)** | Sending raw PDFs or document chunks to third-party SaaS APIs breaks strict tenant privacy; self-hosted `docling-serve` and `Xenova/bge-reranker-base` keep 100% of data inside our GCP project with zero external keys. |
-| **Multiple Incompatible LLM SDKs (e.g. Anthropic SDK + OpenAI SDK)** | Using the single OpenAI-compatible SDK (`LLM_BASE_URL` + `LLM_AUTH_MODE` + `LLM_MODEL`) talks to **vLLM (`Qwen/Qwen3-8B`)** on Cloud Run (via GCP IAM OIDC) or any local OpenAI-compatible endpoint with zero extra code. |
+| **Cloud Run L4 (`vllm` / `gcp-iam`) (Deferred to V2)** | Not used in V1 due to infrastructure constraints; `gcp-iam` OIDC auth and `vllm` thinking kwargs are commented out in `apps/api/src/services/llm.ts` and `apps/api/src/config/env.ts` and should be re-enabled in V2. V1 uses local Ollama (`qwen3:4b-instruct`). |
 | **Full Account Deletion** | Document deletion (soft-delete + async purge + sweeper) is fully implemented; full account deletion (capturing all storage keys into purge payloads before cascading the `users` row) is deferred to V2. |
 | **Silent Automatic Versioning by Filename** | Risk of silently merging two unrelated `report.pdf` files; replaced with explicit versioning + UI prompt on filename clash. |
 | **Dedicated GPU Node for `docling-serve`** | Running `docling-serve` on CPU inside the VM keeps GPU spend focused on `vllm`; moving `docling-serve` to a GPU Cloud Run service is a one-URL config swap if heavy scanned PDF volume grows. |
@@ -576,13 +574,13 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 
 ## 10. Biggest Product & Engineering Risks
 
-1. **Remaining Privacy Surface (7-Day Backups & Cloud Run Region)**: Because `docling-serve`, ONNX embeddings/reranking/NLI, and Cloud Run `vllm` are all self-hosted inside our private GCP project, **zero third-party SaaS APIs ever see user documents or queries**. The remaining privacy surface is limited to encrypted-at-rest GCP storage and 7-day rotating backups (Item 2).
-2. **Deleted Data in Backups**: Nightly `pg_dump` files (7-day rotation) and any Compute Engine disk snapshots still contain purged rows and uploaded files until they age out. A deleted document stays recoverable from backups for up to 7 days. This is disclosed in the README and the delete confirmation dialog.
+1. **Remaining Privacy Surface (Local Disk & Backups)**: Because `docling-serve`, ONNX embeddings/reranking/NLI, and `ollama` (`qwen3:4b-instruct`) all run locally on-host in V1 (and Cloud Run `vllm` stays inside a private GCP project in V2), **zero third-party SaaS APIs ever see user documents or queries**. The remaining privacy surface is local disk encryption and backup retention (Item 2).
+2. **Deleted Data in Backups**: Any `pg_dump` backups or disk snapshots (planned 7-day rotation in V2) still contain purged rows and uploaded files until they age out. This is disclosed in the README and the delete confirmation dialog.
 3. **Single-Node Runtime = Single Point of Failure**: In V1 (and planned single-VM V2), one host runs Postgres, Express, `docling-serve`, and `uploads`. If the host or disk fails, the app is down and data since the last backup can be lost. High availability is out of scope for V1.
 4. **Indirect Prompt Injection**: No LLM is 100% immune to adversarial instructions inside untrusted documents. Mitigated via 5-layer defense (sanitization + Source Inspector warning + XML isolation + zero tool agency + `SafeMarkdown` blocking `<img>`/`<iframe>`).
-5. **Cloud Run GPU Cold Starts & Regional Quota**: When `min-instances=0`, loading `Qwen/Qwen3-8B` weights into L4 VRAM on the first cold request can take 30–90s, and Cloud Run L4 GPUs require project quota in supported regions. Mitigated by baking/GCS-FUSE-mounting weights, configuring a generous startup probe, setting a `120s` LLM client timeout, and pinning `--min-instances=1` during active evaluation windows.
-6. **Self-Managed VM Security**: We own OS patching and exposure on the Compute Engine VM. The VPC firewall allows only `80`/`443` publicly, with SSH through IAP or a restricted source IP. Postgres and the `api` port are never published outside the Docker network, and unattended security upgrades are enabled.
-7. **Unbenchmarked Scale, Load & Cost Under Heavy Concurrency (V2 Scope)**: Formal performance, load (`k6` KV-cache saturation), soak, and cost-per-query benchmarking are deliberately deferred until after V1 so we can gather real usage requirements first. In V1, concurrency/cost risk is bounded by `MAX_PAGES_PER_FILE=100`, `DOCLING_TIMEOUT_MS=180000`, `MAX_CONCURRENT_STREAMS_PER_USER=2`, `LLM_MAX_TOKENS=1024`, `worker_threads` ONNX isolation, and Cloud Run `--max-instances`.
+5. **Local CPU Synthesis Latency (V1) & Planned Cloud Run L4 Cold Starts (V2)**: Running `qwen3:4b-instruct` on CPU Ollama in V1 avoids GPU costs but yields ~30–40s per turn; moving synthesis to Cloud Run L4 (`vllm` `Qwen/Qwen3-8B`) in V2 reduces per-turn latency while introducing cold-start tradeoffs (mitigated by `LLM_TIMEOUT_MS=120000` and `--min-instances=1`).
+6. **Host / VM Security**: Keep Postgres and `docling-serve` bound to `127.0.0.1` / internal Docker networks, and in V2 production restrict firewall ports to `80`/`443` with TLS reverse proxy and unattended security upgrades.
+7. **Unbenchmarked Scale, Load & Cost Under Heavy Concurrency (V2 Scope)**: Formal performance, load (`k6` KV-cache saturation), soak, and cost-per-query benchmarking are deliberately deferred until after V1 so we can gather real usage requirements first. In V1, concurrency/cost risk is bounded by `MAX_PAGES_PER_FILE=100`, `DOCLING_TIMEOUT_MS=180000`, `MAX_CONCURRENT_STREAMS_PER_USER=2`, `LLM_MAX_TOKENS=1024`, and `worker_threads` ONNX isolation.
 
 ---
 
@@ -593,7 +591,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 | Suite | Scope / Environment | Observed Result |
 | :--- | :--- | :--- |
 | **API Typecheck** | `tsc --noEmit -p apps/api/tsconfig.json` | **Passed** (`0` errors) |
-| **API Unit Tests** | `apps/api/src/tests/unit` (`Vitest`) | **15/15 files, 149/149 tests passed** |
+| **API Unit Tests** | `apps/api/src/tests/unit` (`Vitest`) | **15/15 files, 147/147 tests passed** |
 | **API Integration Tests** | `apps/api/src/tests/integration` (live `pgvector:0.8.0-pg16`) | **13/13 files, 46/46 tests passed** |
 | **Web Typecheck** | `tsc --noEmit -p apps/web/tsconfig.json` | **Passed** (`0` errors) |
 | **Web Unit Tests** | `apps/web/src` (`Vitest` + React Testing Library) | **9/9 files, 37/37 tests passed** |
@@ -603,7 +601,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 
 ### 1. Offline Unit & Integration Tests (`Vitest` + Cassettes + Real Postgres/ONNX)
 - **Why `Vitest` + Record-and-Replay Cassettes**: Native TypeScript/ESM execution (`@huggingface/transformers`, `openai`, Zod) without Jest transform workarounds. Real `pgvector:0.8.0-pg16` and CPU ONNX models run directly in `Vitest`, while `vllm`/Ollama SSE streams and `docling-serve` payloads are replayed from recorded cassettes for deterministic, GPU-free checks (`pnpm test`). *(Trade-off: cassettes test code/SQL/verifier wiring, not prompt quality—covered by `eval/e2e-llm-eval.ts` and `eval/promptfoo.yaml` below.)*
-- **Unit Suites — API (`15/15` files, `149/149` passed) & Web (`9/9` files, `37/37` passed)**: `chunker.ts` (header-repeating splits), `sanitizer.ts`, `retrieval.ts` (RRF, `selectContextChunks`, `to_tsquery` sanitization), `reranker.ts` (`shouldAbstain`), `rag.ts` (Layer 1 index/number/polarity guards, `splitCitationScopedClauses`, SSE trailing-citation splitter), `SafeMarkdown` (`<img>`/`<iframe>`/`javascript:` stripping), `PdfPageViewer`, `SourceInspector`, `DecisionTracePanel`, and `UploadModal`.
+- **Unit Suites — API (`15/15` files, `147/147` passed) & Web (`9/9` files, `37/37` passed)**: `chunker.ts` (header-repeating splits), `sanitizer.ts`, `retrieval.ts` (RRF, `selectContextChunks`, `to_tsquery` sanitization), `reranker.ts` (`shouldAbstain`), `rag.ts` (Layer 1 index/number/polarity guards, `splitCitationScopedClauses`, SSE trailing-citation splitter), `SafeMarkdown` (`<img>`/`<iframe>`/`javascript:` stripping), `PdfPageViewer`, `SourceInspector`, `DecisionTracePanel`, and `UploadModal`.
 - **Integration Suites (`apps/api/src/tests/integration/` — `13/13` files, `46/46` passed)**:
   1. `rls.test.ts` — Cross-tenant isolation (API + raw `app_user` SQL + composite FK rejection of cross-tenant links).
   2. `versioning.test.ts` — Explicit v1 → v2 cutover + concurrent v2/v3 out-of-order finish guard.
@@ -715,12 +713,16 @@ COOKIE_SECURE=false                    # true behind HTTPS in production (V2)
 SESSION_TTL_DAYS=7
 UPLOAD_DIR=/data/uploads
 
-# Synthesis LLM (Local CPU Ollama in V1 for 0-config/$0 GPU; Cloud Run vLLM planned in V2)
-LLM_BASE_URL=http://127.0.0.1:11434/v1           # In V2 prod: https://<vllm-service>-<hash>.a.run.app/v1
-LLM_AUTH_MODE=api-key                             # api-key (local dev) | gcp-iam (Cloud Run OIDC via google-auth-library)
-LLM_API_KEY=ollama                                # Used when LLM_AUTH_MODE=api-key
-LLM_MODEL=qwen3:4b-instruct                       # Local Ollama V1 model; use Qwen/Qwen3-8B in V2 prod vLLM
-LLM_TIMEOUT_MS=120000                             # Tolerates CPU inference & Cloud Run GPU cold starts
+# Synthesis LLM (Local Ollama in V1; Cloud Run L4 vLLM is not used in V1 and should be used in V2)
+LLM_BASE_URL=http://127.0.0.1:11434/v1
+LLM_AUTH_MODE=api-key
+LLM_API_KEY=ollama
+LLM_MODEL=qwen3:4b-instruct
+LLM_TIMEOUT_MS=120000
+# V2 (Deferred — should be used in V2 with Cloud Run L4 vLLM):
+# LLM_BASE_URL=https://<vllm-service>-<hash>.a.run.app/v1
+# LLM_AUTH_MODE=gcp-iam
+# LLM_MODEL=Qwen/Qwen3-8B
 
 # Embeddings (Pinned single local ONNX model — 0 GB GPU VRAM, pre-cached in hf_cache)
 # API validates returned vector length === EMBEDDING_DIMENSIONS and fails fast at startup

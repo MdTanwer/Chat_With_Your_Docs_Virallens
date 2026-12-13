@@ -1,4 +1,5 @@
-import { GoogleAuth } from 'google-auth-library';
+// V2 (Deferred): Cloud Run L4 (vLLM) GCP IAM OIDC auth is not used in V1; should be used in V2.
+// import { GoogleAuth } from 'google-auth-library';
 import OpenAI from 'openai';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import type { LlmCallOptions } from '@repo/shared';
@@ -6,20 +7,22 @@ import { env } from '../config/env.ts';
 
 export type { LlmCallOptions };
 
-const googleAuth = new GoogleAuth();
+// V2 (Deferred): Should be used in V2 when calling private IAM-authenticated Cloud Run L4 (vLLM).
+// const googleAuth = new GoogleAuth();
 
 async function getAuthApiKey(): Promise<string> {
-  if (env.LLM_AUTH_MODE === 'gcp-iam') {
-    const targetAudience = new URL(env.LLM_BASE_URL).origin;
-    const client = await googleAuth.getIdTokenClient(targetAudience);
-    const headers = await client.getRequestHeaders(targetAudience);
-    const authHeader =
-      headers.get('Authorization') ?? headers.get('authorization');
-    if (!authHeader?.startsWith('Bearer ')) {
-      throw new Error('Failed to obtain GCP IAM OIDC token for Cloud Run vLLM');
-    }
-    return authHeader.slice('Bearer '.length);
-  }
+  // V2 (Deferred): Cloud Run L4 (vLLM) OIDC token exchange — not used in V1; should be used in V2.
+  // if (env.LLM_AUTH_MODE === 'gcp-iam') {
+  //   const targetAudience = new URL(env.LLM_BASE_URL).origin;
+  //   const client = await googleAuth.getIdTokenClient(targetAudience);
+  //   const headers = await client.getRequestHeaders(targetAudience);
+  //   const authHeader =
+  //     headers.get('Authorization') ?? headers.get('authorization');
+  //   if (!authHeader?.startsWith('Bearer ')) {
+  //     throw new Error('Failed to obtain GCP IAM OIDC token for Cloud Run vLLM');
+  //   }
+  //   return authHeader.slice('Bearer '.length);
+  // }
 
   return env.LLM_API_KEY || 'local-dev-token';
 }
@@ -36,14 +39,15 @@ async function createClient(options: LlmCallOptions = {}): Promise<OpenAI> {
 
 function buildQwen3Params(): {
   reasoning_effort?: 'none';
-  extra_body?: Record<string, unknown>;
+  // extra_body?: Record<string, unknown>; // V2 (Deferred): vLLM chat_template_kwargs
 } {
   if (!env.LLM_MODEL.toLowerCase().includes('qwen3')) {
     return {};
   }
-  if (env.LLM_AUTH_MODE === 'gcp-iam') {
-    return { extra_body: { chat_template_kwargs: { enable_thinking: false } } };
-  }
+  // V2 (Deferred): Cloud Run L4 (vLLM) uses extra_body.chat_template_kwargs; should be used in V2.
+  // if (env.LLM_AUTH_MODE === 'gcp-iam') {
+  //   return { extra_body: { chat_template_kwargs: { enable_thinking: false } } };
+  // }
   return { reasoning_effort: 'none' };
 }
 

@@ -9,7 +9,8 @@ const {
   mockCountBgeTokens,
   mockCreateCompletion,
   mockOpenAIConstructor,
-  mockGetIdTokenClient,
+  // V2 (Deferred): Cloud Run L4 (vLLM) OIDC mock — not used in V1; should be used in V2.
+  // mockGetIdTokenClient,
 } = vi.hoisted(() => ({
   mockEnv: {
     EMBEDDING_MODEL: 'Xenova/bge-base-en-v1.5',
@@ -19,9 +20,9 @@ const {
     RERANK_ABSTENTION_THRESHOLD: 0.2,
     COSINE_ABSTENTION_THRESHOLD: 0.45,
     LLM_BASE_URL: 'http://127.0.0.1:11434/v1',
-    LLM_AUTH_MODE: 'api-key' as 'api-key' | 'gcp-iam',
+    LLM_AUTH_MODE: 'api-key' as const,
     LLM_API_KEY: 'ollama',
-    LLM_MODEL: 'qwen2.5:1.5b',
+    LLM_MODEL: 'qwen3:4b-instruct',
     LLM_TIMEOUT_MS: 120_000,
     LLM_MAX_TOKENS: 1024,
   },
@@ -32,7 +33,7 @@ const {
   mockCountBgeTokens: vi.fn(),
   mockCreateCompletion: vi.fn(),
   mockOpenAIConstructor: vi.fn(),
-  mockGetIdTokenClient: vi.fn(),
+  // mockGetIdTokenClient: vi.fn(),
 }));
 
 vi.mock('../../config/env.ts', () => ({ env: mockEnv }));
@@ -56,11 +57,12 @@ vi.mock('openai', () => ({
     }
   },
 }));
-vi.mock('google-auth-library', () => ({
-  GoogleAuth: class MockGoogleAuth {
-    getIdTokenClient = mockGetIdTokenClient;
-  },
-}));
+// V2 (Deferred): Cloud Run L4 (vLLM) google-auth-library mock — not used in V1; should be used in V2.
+// vi.mock('google-auth-library', () => ({
+//   GoogleAuth: class MockGoogleAuth {
+//     getIdTokenClient = mockGetIdTokenClient;
+//   },
+// }));
 
 import {
   assertEmbeddingModelConsistency,
@@ -279,49 +281,8 @@ describe('AI services unit tests', () => {
       );
     });
 
-    it('streamCompletion uses GCP IAM OIDC token and disables Qwen3 thinking mode', async () => {
-      mockEnv.LLM_AUTH_MODE = 'gcp-iam';
-      mockEnv.LLM_BASE_URL = 'https://chatdocs-vllm-abc.a.run.app/v1';
-      mockEnv.LLM_MODEL = 'Qwen/Qwen3-8B';
-
-      mockGetIdTokenClient.mockResolvedValue({
-        getRequestHeaders: async () =>
-          new Headers({ Authorization: 'Bearer oidc-jwt-token' }),
-      });
-
-      mockCreateCompletion.mockResolvedValue(
-        (async function* () {
-          yield { choices: [{ delta: { content: 'Hello ' } }] };
-          yield { choices: [{ delta: { content: 'world' } }] };
-        })()
-      );
-
-      const parts: string[] = [];
-      for await (const delta of streamCompletion([
-        { role: 'user', content: 'Hi' },
-      ])) {
-        parts.push(delta);
-      }
-
-      expect(parts).toEqual(['Hello ', 'world']);
-      expect(mockGetIdTokenClient).toHaveBeenCalledWith(
-        'https://chatdocs-vllm-abc.a.run.app'
-      );
-      expect(mockOpenAIConstructor).toHaveBeenCalledWith(
-        expect.objectContaining({
-          baseURL: 'https://chatdocs-vllm-abc.a.run.app/v1',
-          apiKey: 'oidc-jwt-token',
-        })
-      );
-      expect(mockCreateCompletion).toHaveBeenCalledWith(
-        expect.objectContaining({
-          model: 'Qwen/Qwen3-8B',
-          stream: true,
-          extra_body: { chat_template_kwargs: { enable_thinking: false } },
-        }),
-        expect.any(Object)
-      );
-    });
+    // V2 (Deferred): Cloud Run L4 (vLLM) gcp-iam OIDC streaming test — not used in V1; should be used in V2.
+    // it('streamCompletion uses GCP IAM OIDC token and disables Qwen3 thinking mode', async () => { ... });
 
     it('uses reasoning_effort=none and omits extra_body for local Ollama qwen3 models', async () => {
       mockEnv.LLM_AUTH_MODE = 'api-key';
@@ -422,18 +383,7 @@ describe('AI services unit tests', () => {
       expect(streamed).toEqual(['clean']);
     });
 
-    it('throws when gcp-iam auth fails to return a Bearer OIDC token', async () => {
-      mockEnv.LLM_AUTH_MODE = 'gcp-iam';
-      mockEnv.LLM_BASE_URL = 'https://chatdocs-vllm-abc.a.run.app/v1';
-      mockGetIdTokenClient.mockResolvedValueOnce({
-        getRequestHeaders: async () => new Headers(),
-      });
-
-      await expect(
-        generateCompletion([{ role: 'user', content: 'Hi' }])
-      ).rejects.toThrow(
-        'Failed to obtain GCP IAM OIDC token for Cloud Run vLLM'
-      );
-    });
+    // V2 (Deferred): Cloud Run L4 (vLLM) gcp-iam error test — not used in V1; should be used in V2.
+    // it('throws when gcp-iam auth fails to return a Bearer OIDC token', async () => { ... });
   });
 });
