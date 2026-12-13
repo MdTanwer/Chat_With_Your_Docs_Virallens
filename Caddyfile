@@ -1,4 +1,0 @@
-# Caddyfile: Single-origin reverse proxy
-# - /api/* -> api:4000 (SSE flush_interval -1, 21MB body cap)
-# - /*     -> web:3000
-# To be configured during foundation milestone (v0.1-foundation).

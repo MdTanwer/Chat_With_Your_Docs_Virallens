@@ -25,34 +25,30 @@ Every quote from early users in the product brief maps directly to a concrete en
 
 ```text
 [User Browser]
-       │ HTTPS / SSE (Single Origin)
+       │ HTTP / SSE (http://localhost:3000 — Next.js dev rewrite /api/* -> :4000)
        ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│  Google Cloud Compute Engine VM (e2-standard-4 CPU, Docker Compose)        │
+│  Local Host / Single-Origin App Runtime                                    │
 │                                                                            │
-│  [Caddy 2 Reverse Proxy]  (Auto-TLS, SSE flush_interval -1, 21MB body cap) │
-│     ├── Web routes  ──► [web: Next.js 15 + Tailwind + SafeMarkdown]        │
-│     └── API routes  ──► [api: Express 5 + Embedded pg-boss Worker]         │
-│                            │                                               │
-│                            ├── Auth (Opaque Sessions + Origin CSRF)        │
-│                            ├── Rate Limit (trust proxy=1) + DB Quotas      │
-│                            ├── withTenantDb(userId) (Short Tx + SET LOCAL) │
-│                            │                                               │
-│                            ├── [In-Process ONNX Worker Pool — Zero SaaS]   │
-│                            │     ├── Embeddings: bge-base-en-v1.5          │
-│                            │     ├── Reranker:   bge-reranker-base         │
-│                            │     └── NLI:        nli-deberta-v3-small      │
-│                            │                                               │
-│                            └── [Internal Docker Network Services]          │
-│                                  ├── docling: docling-serve (Tables + OCR) │
-│                                  ├── postgres: PG 16 + pgvector 0.8 + RLS  │
-│                                  └── uploads volume (API + Worker shared)  │
+│  ├── [web: Next.js 15 + Tailwind + SafeMarkdown]  (:3000)                  │
+│  └── [api: Express 5 + Embedded pg-boss Worker]   (:4000)                  │
+│         │                                                                  │
+│         ├── Auth (Opaque Sessions + Origin CSRF)                           │
+│         ├── Rate Limit (trust proxy=1) + DB Quotas                         │
+│         ├── withTenantDb(userId) (Short Tx + SET LOCAL)                    │
+│         │                                                                  │
+│         ├── [In-Process ONNX Worker Pool — Zero SaaS]                      │
+│         │     ├── Embeddings: bge-base-en-v1.5                             │
+│         │     ├── Reranker:   bge-reranker-base                            │
+│         │     └── NLI:        nli-deberta-v3-small                         │
+│         │                                                                  │
+│         └── [Docker Compose Services]                                      │
+│               ├── docling:  docling-serve (Tables + OCR, :5001)            │
+│               ├── postgres: PG 16 + pgvector 0.8 + RLS (:5432)             │
+│               └── ollama:   local synthesis LLM (:11434)                   │
 └────────────────────────────────────────────────────────────────────────────┘
        │
-       │ IAM OIDC / VPC (Private GCP Project — Zero Third-Party APIs)
-       ▼
-[Cloud Run GPU: vLLM]
-(Qwen/Qwen3-8B, 1x L4, --enforce-eager, scale-to-zero / min=1)
+       ▼ (Planned V2 Cloud Run GPU: vLLM Qwen/Qwen3-8B)
 ```
 
 ---
@@ -62,11 +58,11 @@ Every quote from early users in the product brief maps directly to a concrete en
 | Layer | Technology | Why This Choice |
 | :--- | :--- | :--- |
 | **Monorepo** | `pnpm` workspaces (`apps/web`, `apps/api`, `packages/shared`, `eval`) | **100% TypeScript** across the entire repo; shared types and Zod schemas. |
-| **Frontend** | **Next.js 15 (App Router)** + **Tailwind CSS** (custom reusable UI components) | Required by brief. Zero external UI component libraries; lightweight custom primitives in `components/ui/`. Runs as the `web` container (`output: 'standalone'`) behind Caddy on the same VM. |
-| **Backend + Worker** | **Single-process Express.js 5 (TypeScript)** + embedded **`pg-boss`** worker | Required by brief. Runs as the `api` container. API and worker are one process, so they share the `uploads` Docker volume without S3 or GCS. |
-| **Database & Search** | **PostgreSQL 16** + **`pgvector` 0.8** + **Native `tsvector` (GIN)** | Runs as the `postgres` container from a **pinned image** (`pgvector/pgvector:0.8.0-pg16`), so iterative HNSW scan is guaranteed and no host has to be checked. Not exposed outside the Docker network. Single source of truth for metadata, vectors, FTS, RLS and `pg-boss`. |
-| **Reverse Proxy & TLS** | **Caddy 2** | Automatic Let's Encrypt HTTPS. Routes `/api/*` to `api` and everything else to `web` on **one origin**, so cookies are first-party with no rewrites or CORS. Disables buffering for SSE and caps request bodies. |
-| **Hosting** | **One CPU Compute Engine VM (`e2-standard-4`, Docker Compose) + Google Cloud Run L4 GPU (`vllm`)** | Stateful app, Postgres, `pg-boss`, `uploads`, and CPU ONNX models run on one CPU VM (`docker compose up -d`). Stateless `vllm` runs on Cloud Run (1× L4 GPU) so GPU bills scale to **$0 when idle** and the VM needs no CUDA/NVIDIA drivers. |
+| **Frontend** | **Next.js 15 (App Router)** + **Tailwind CSS** (custom reusable UI components) | Required by brief. Zero external UI component libraries; lightweight custom primitives in `components/ui/`. In V1 dev, Next.js proxies `/api/*` to Express (`DEV_API_ORIGIN`) so web and API share one origin (`http://localhost:3000`). |
+| **Backend + Worker** | **Single-process Express.js 5 (TypeScript)** + embedded **`pg-boss`** worker | Required by brief. API and worker share one process and local `uploads` disk without needing S3 or GCS. |
+| **Database & Search** | **PostgreSQL 16** + **`pgvector` 0.8** + **Native `tsvector` (GIN)** | Runs via `compose/postgres.yml` from a **pinned image** (`pgvector/pgvector:0.8.0-pg16`), so iterative HNSW scan is guaranteed. Single source of truth for metadata, vectors, FTS, RLS and `pg-boss`. |
+| **Reverse Proxy & TLS (Deferred to V2)** | — *(Removed for V1; reverse proxy / auto-TLS planned for V2)* | Due to V1 infrastructure constraints, production reverse-proxy / TLS termination is deferred to V2; local V1 uses Next.js `/api/*` rewrites on `http://localhost:3000`. |
+| **Hosting & Local Infra** | **Local Docker Compose (`compose/postgres.yml`, `compose/ollama.yml`, `compose/docling.yml`) + `pnpm dev`** | Cloud VM + Cloud Run GPU deployment is deferred to V2 due to infrastructure constraints; V1 runs completely locally with one `pnpm dev` command. |
 | **Supported File Types** | **PDF (`.pdf`) only** | Directly matches the brief's core pain point (*long PDFs full of tables*); keeps validation, parsing, and testing 100% focused. |
 | **PDF Extraction** | **Self-hosted `docling-serve`** (`quay.io/docling-project/docling-serve`, internal Docker network) | Called from our TypeScript `parser.ts` over internal HTTP; delivers TableFormer table structure + built-in OCR for scanned PDFs with **zero data leaving our VM**. |
 | **AI & ML Stack** | • **Synthesis**: **Self-hosted vLLM (`Qwen/Qwen3-8B`) on Cloud Run L4 GPU** via standard `openai` SDK (`LLM_BASE_URL`, `LLM_AUTH_MODE=gcp-iam` OIDC or `LLM_API_KEY`, `enable_thinking: false`, `--enforce-eager`, `120s` timeout)<br>• **Embeddings (Pinned for V1)**: **ONNX `Xenova/bge-base-en-v1.5`** (`VECTOR(768)`, L2-normalized, BGE query prefix)<br>• **Reranker**: **ONNX `Xenova/bge-reranker-base`** cross-encoder<br>• **Citation NLI**: **ONNX `Xenova/nli-deberta-v3-small`**<br>*(All three ONNX models run inside a dedicated Node.js `worker_threads` pool on VM CPU with `allow_spinning: "0"`)* | **100% self-hosted end-to-end** — zero third-party AI/parsing keys, zero document bytes leave our GCP project, 24 GB of Cloud Run L4 VRAM stays dedicated to `Qwen/Qwen3-8B`, and `worker_threads` isolation keeps Express SSE event-loop lag < 50 ms. |
@@ -84,11 +80,11 @@ Every quote from early users in the product brief maps directly to a concrete en
 - **Client Budget & Requirements Dependent**: Ultimately, the choice of inference runtime and hosting (self-hosted `vLLM` on Cloud Run L4 vs. lightweight `transformers`/CPU setups vs. managed LLM APIs) depends on the client's budget, expected concurrency, latency targets, and data-privacy requirements—our `LLM_BASE_URL` abstraction lets you swap providers without changing application logic.
 - **Local Dev vs. Production Cost Split**: Local development uses the **Hugging Face Inference API** (`https://router.huggingface.co/v1`) to avoid Cloud Run L4 GPU costs during development, while production runs **self-hosted `vLLM` on Google Cloud Run (L4 GPU)**.
 
-### Deployment Checks (First Deploy)
-1. **Single-Process API + Worker**: Express starts `pg-boss` workers in the same Node process (graceful shutdown on `SIGTERM`, which `docker compose stop` sends), sharing the `uploads` volume, while CPU ONNX inference runs in a pre-loaded `worker_threads` pool so the HTTP event loop never stalls.
-2. **Proxy & Rate Limiting**: Caddy is the **only** proxy in front of Express, so `app.set('trust proxy', 1)` is exact. Express reads the client IP from Caddy's `X-Forwarded-For`, and the `api` and `docling` ports are never published outside the Docker network. Authenticated limits (`/chat`, `/upload`) are keyed by `req.user.id`; IP limits apply only to `/api/auth/*`.
-3. **Upload Size**: Caddy `request_body { max_size 21MB }` and the Express upload limit (`20 MB`) are both under our control on the same box. A 20 MB PDF upload is tested on first deploy.
-4. **SSE Streaming**: Caddy `reverse_proxy` with `flush_interval -1` for `/api/conversations/*/chat`, plus `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform` and `res.flushHeaders()` in Express. End-to-end streaming (`Cloud Run vLLM → Express → Caddy → Browser`) is verified on first deploy.
+### Runtime Checks (Local V1)
+1. **Single-Process API + Worker**: Express starts `pg-boss` workers in the same Node process (graceful shutdown on `SIGTERM`), sharing the local `uploads` directory, while CPU ONNX inference runs in a pre-loaded `worker_threads` pool so the HTTP event loop never stalls.
+2. **Proxy & Rate Limiting**: Express sets `app.set('trust proxy', 1)` (`TRUST_PROXY_HOPS`) behind the Next.js `/api/*` proxy (or a V2 reverse proxy in production). Authenticated limits (`/chat`, `/upload`) are keyed by `req.user.id`; IP limits apply only to `/api/auth/*`.
+3. **Upload Size**: Express/Multer enforces the `20 MB` (`MAX_FILE_SIZE_MB`) PDF upload limit along with `%PDF-` magic-byte and `MAX_PAGES_PER_FILE=100` checks.
+4. **SSE Streaming**: `apps/api` sets `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, and `res.flushHeaders()` for `/api/conversations/*/chat`, with Next.js `proxyTimeout: 180_000` in `apps/web/next.config.ts`.
 5. **Cloud Run `vllm` Cold-Start & IAM Auth**: `vllm` is deployed with `--no-allow-unauthenticated` (and `--ingress=internal` with VPC egress or IAM OIDC `IdTokenClient`), `--enforce-eager` (avoids >5 min CUDA-graph compile timeouts), weights baked or mounted via GCS FUSE, a generous startup probe, and a `120s` Express LLM client timeout (`--min-instances=1` enabled during active evaluation windows).
 6. **Private & Sandboxed `docling-serve` Readiness**: `docling` runs pinned (`docling >= 2.131.0`, `docling-core >= 2.48.4`) on an isolated `internal: true` Docker network (no internet, no route to Postgres or `169.254.169.254`) with strict resource/sandbox limits (`mem_limit: 4g`, `cpus: '2.0'`, `pids_limit: 128`, `read_only: true` + bounded `tmpfs`, `no-new-privileges:true`, `DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1`) and healthcheck readiness verified before `api` processes ingestion jobs.
 
@@ -101,7 +97,7 @@ Every quote from early users in the product brief maps directly to a concrete en
 1. **Revocable Opaque Sessions, Auth DoS Bounds, CSP & CSRF Protection**:
    - Login/signup enforces password length bounds (`8–128` chars before `argon2` to prevent CPU DoS), IP + normalized-email rate limits with generic `"Invalid email or password"` responses, stores a SHA-256 hash of a 32-byte random token in `sessions (id, user_id, expires_at)`, and sets an `HttpOnly`, `Secure` (prod), `SameSite=Lax` cookie. Logout deletes the row immediately.
    - All state-changing routes (`POST`, `PUT`, `PATCH`, `DELETE`) verify `Origin` (or `Referer`) matches `ALLOWED_ORIGIN` and **explicitly reject `Origin: null`** (sandboxed-iframe CSRF) or missing `Origin`/`Referer`.
-   - `helmet` + Caddy enforce a strict Content-Security-Policy (`default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'`) as browser-level exfiltration defense-in-depth alongside `SafeMarkdown`.
+   - `helmet` enforces a strict Content-Security-Policy (`default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'`) as browser-level exfiltration defense-in-depth alongside `SafeMarkdown`.
 2. **Database, Filesystem & Embedding Isolation (`FORCE ROW LEVEL SECURITY` + Composite Foreign Keys)**:
    - Three roles: `postgres` (migrations), `app_user` (non-superuser, subject to RLS), `pgboss_user` (owns `pgboss` schema).
    - **Preventing Cross-Tenant FK Linking**: Because PostgreSQL foreign-key checks bypass RLS, every parent table (`documents`, `document_versions`, `conversations`) has `UNIQUE (id, user_id)` and every child table enforces a **composite foreign key** (`FOREIGN KEY (document_id, user_id) REFERENCES documents(id, user_id)`). A user can never link a chunk, version, or message to another tenant's parent record.
@@ -476,12 +472,9 @@ REVOKE ALL ON SCHEMA public FROM pgboss_user;
 
 ```text
 Chat_With_Your_Docs_Virallens/
-├── docker-compose.yml              # caddy, web, api, docling (docling-serve), postgres (pgvector/pgvector:0.8.0-pg16); optional local vllm profile
-├── Caddyfile                       # HTTPS, /api/* -> api:4000, /* -> web:3000, SSE flush, body cap
-├── deploy/
-│   ├── vm-setup.sh                 # One-time CPU VM bootstrap: Docker Engine + Compose plugin, firewall, swap
-│   ├── backup.sh                   # Nightly pg_dump (7-day rotation) via cron
-│   └── cloudrun-vllm/              # Dockerfile + deploy script for vLLM (Qwen/Qwen3-8B) on Cloud Run L4 GPU
+├── docker-compose.yml              # Includes compose/postgres.yml, compose/ollama.yml, compose/docling.yml
+├── compose/                        # Local infra definitions (postgres pgvector:0.8.0-pg16, ollama, docling-serve)
+├── scripts/dev.mjs                 # One-command local startup (`pnpm dev`)
 ├── .env.example                    # Template for required secrets (never commit .env)
 ├── package.json                    # pnpm workspace root scripts
 ├── CLAUDE.md                       # AI setup, rules, and one concrete AI mistake + how it was caught
@@ -524,7 +517,7 @@ Chat_With_Your_Docs_Virallens/
 │   │           ├── unit/           # chunker, sanitizer, retrieval RRF, Layer 1 citation guards, SSE splitter
 │   │           └── integration/    # Vitest + real PG & ONNX (rls, versioning, deletion, tables, security, abstention, pool)
 │   └── web/                        # Next.js (App Router) + Tailwind CSS Frontend
-│       ├── next.config.ts          # output: 'standalone' (no rewrites, Caddy provides the single origin)
+│       ├── next.config.ts          # output: 'standalone' on Linux/Docker + dev /api/* rewrite to :4000
 │       ├── public/
 │       │   └── pdf.worker.min.mjs  # Self-hosted PDF.js worker for same-origin canvas rendering
 │       └── src/
@@ -548,7 +541,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 
 ### Other Key Trade-Offs
 - **Single-Process API + Worker vs. Separate Worker Service**: Running Express and `pg-boss` in one process on one VM lets them share the `uploads` volume with no object storage, and keeps the Compose file to four services. Moving to GCS plus separate workers is the V2 step when scaling past one machine.
-- **CPU VM (Docker Compose) + Cloud Run L4 (`vllm`) vs. Always-On GPU VM / Full Managed Stack**: Keeping `caddy`, `web`, `api`, `postgres`, and CPU ONNX models on one `e2-standard-4` VM preserves full control over `pgvector`, proxy buffering, and the local `uploads` disk without Cloud SQL or GCS. Offloading stateless `vllm` (`Qwen/Qwen3-8B`) to Cloud Run (1× L4 GPU) eliminates ~$516/month of always-on GPU idle cost and removes NVIDIA/CUDA maintenance from the VM. The trade-offs are a 30–90s cold start when scaling up from zero (mitigated with baked/GCS-FUSE weights, a `120s` client timeout, and `--min-instances=1` during active evaluation) and the CPU VM remaining a single point of failure (see Risks).
+- **Local Single-Host Setup vs. Cloud VM + Cloud Run L4 (`vllm`)**: Keeping `postgres`, `docling-serve`, `ollama`, `api`, and `web` on one host in V1 preserves full control over `pgvector`, streaming, and the local `uploads` disk without Cloud SQL or GCS. Moving to a Compute Engine VM + Cloud Run (`1× L4 GPU` for `vllm` `Qwen/Qwen3-8B`) is the planned V2 deployment path once cloud infrastructure is provisioned.
 - **Self-Hosted `docling-serve` Container (TypeScript Client) vs. External `LlamaParse` SaaS**: All application code remains 100% TypeScript while `parser.ts` calls IBM's pre-built `docling-serve` Docker container (TableFormer + built-in OCR) over the internal Docker network. This eliminates the #1 privacy leak (sending raw PDFs to a third-party SaaS) and requires zero external parser keys. Trade-off: adds ~1.5–2 GB container footprint and CPU parsing latency on the VM (bounded by `MAX_PAGES_PER_FILE=100` and `DOCLING_TIMEOUT_MS=180000` in V1; full load profiling deferred to V2).
 - **Local ONNX Reranker (`bge-reranker-base`) vs. `Cohere Rerank`**: Keeps candidate chunks and user questions 100% inside our VM with zero per-query API cost; trades a modest ranking quality gap vs. Cohere v3.5 (measured and tuned directly on `eval/golden.jsonl`).
 - **English Stemming (`'english'`) vs. `'simple'` FTS**: `'english'` handles plurals and verb forms (`refunds` ↔ `refund`), trading off non-English stemming in V1.
@@ -564,7 +557,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 | :--- | :--- |
 | **Non-PDF Formats (MD, TXT, DOCX, XLSX, PPTX)** | The brief highlights *"long PDFs full of tables, not neat text"* and asks us to decide what to include and what to leave out. Focusing V1 strictly on PDFs keeps ingestion, validation, and table-eval scope tight; Markdown/TXT/Office formats can be added cleanly behind `parser.ts` in V2. |
 | **S3 / GCS / R2 Object Storage** | API and worker share the `uploads` Docker volume on one VM, so V1 needs no bucket, credentials or signed URLs. GCS is the V2 step for multiple machines. |
-| **Managed Hosting for App & DB (Vercel, Railway, Render, Neon, Supabase, Cloud Run API, Cloud SQL)** | Stateful app services (`caddy`, `web`, `api`, `postgres`, `uploads`) stay on one CPU Compute Engine VM so `pgvector`, `pg-boss`, and disk uploads stay simple with zero split-origin/CORS issues. Only stateless GPU inference (`vllm`) runs on Cloud Run to avoid paying 24/7 for an idle L4 GPU. |
+| **Managed Hosting for App & DB (Vercel, Railway, Render, Neon, Supabase, Cloud Run API, Cloud SQL)** | Stateful app services (`web`, `api`, `postgres`, `docling`, `uploads`) stay together on a single host/VM so `pgvector`, `pg-boss`, and disk uploads stay simple with zero split-origin/CORS issues; V2 adds reverse proxy / TLS termination and Cloud Run `vllm`. |
 | **External SaaS Parsers & Rerankers (`LlamaParse`, `Cohere`)** | Sending raw PDFs or document chunks to third-party SaaS APIs breaks strict tenant privacy; self-hosted `docling-serve` and `Xenova/bge-reranker-base` keep 100% of data inside our GCP project with zero external keys. |
 | **Multiple Incompatible LLM SDKs (e.g. Anthropic SDK + OpenAI SDK)** | Using the single OpenAI-compatible SDK (`LLM_BASE_URL` + `LLM_AUTH_MODE` + `LLM_MODEL`) talks to **vLLM (`Qwen/Qwen3-8B`)** on Cloud Run (via GCP IAM OIDC) or any local OpenAI-compatible endpoint with zero extra code. |
 | **Full Account Deletion** | Document deletion (soft-delete + async purge + sweeper) is fully implemented; full account deletion (capturing all storage keys into purge payloads before cascading the `users` row) is deferred to V2. |
@@ -572,8 +565,8 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 | **Dedicated GPU Node for `docling-serve`** | Running `docling-serve` on CPU inside the VM keeps GPU spend focused on `vllm`; moving `docling-serve` to a GPU Cloud Run service is a one-URL config swap if heavy scanned PDF volume grows. |
 | **Python Eval Suites (`Ragas`, `DeepEval`), `Evalite`, & Multi-Turn Benchmarks** | Avoiding Python eval frameworks keeps testing 100% TypeScript/Node (`Vitest` + `Promptfoo` + `eval/run-eval.ts`), and `Evalite` is officially deprecated. `eval/golden.jsonl` stays **single-turn** to isolate retrieval/abstention/NLI cleanly without coreference noise, while `deletion.test.ts` still enforces the single privacy check excluding deleted docs from follow-up history. |
 | **Performance, Load, Soak & Cost Benchmarking Suite (Deferred to V2)** | Heavy `k6` SSE load/KV-cache cliff tests, 250k-chunk `pgvector` selectivity benchmarks, `monitorEventLoopDelay` soak profiling, and full cost-per-query modeling are deliberately left out of V1 until real traffic and latency SLO requirements are gathered post-V1. V1 enforces deterministic safety/correctness bounds (`pool.test.ts` proving zero idle DB connections during SSE, `worker_threads` ONNX isolation, and DB/stream quotas) instead. |
-| **Production CI/CD Quality Gates & Online Observability / Testing (Deferred to V2)** | Running an extra tracing/observability stack (self-hosted Langfuse / Arize Phoenix over OpenTelemetry GenAI spans), live 5–10% async faithfulness sampling, drift alerting, failure-to-`golden.jsonl` trace promotion, and automated GPU-backed CI quality gates adds operational weight beyond a 48h V1. V1 relies on pre-release `Vitest`, `Promptfoo`, and `eval/run-eval.ts` runs plus content-free structured logs. |
-| **Custom SSE Stream-Token Fallback** | Not needed: Caddy on our own VM streams SSE unbuffered with `flush_interval -1`. |
+| **Automated GitHub Actions CI/CD & Online Observability (Deferred to V2)** | Automated GitHub Actions workflows (`.github/workflows/ci-cd.yml` and `.github/workflows/deploy-vllm.yml` — marked `# ... will continue in V2`), an extra tracing/observability stack (self-hosted Langfuse / Arize Phoenix over OpenTelemetry GenAI spans), live 5–10% async faithfulness sampling, drift alerting, failure-to-`golden.jsonl` trace promotion, and automated GPU-backed CI quality gates are deferred to V2. V1 relies on local `pnpm typecheck`, `pnpm build`, `Vitest`, `Promptfoo`, and `eval/run-eval.ts` runs plus content-free structured logs. |
+| **Production Reverse Proxy / HTTPS (`Caddyfile` & `docker-compose.prod.yml`) (Deferred to V2)** | Removed for V1 due to cloud infrastructure constraints; local V1 relies on Next.js `/api/*` rewrites on `http://localhost:3000`, with production TLS reverse-proxy setup resuming in V2. |
 | **Team Workspaces / OAuth / Billing** | Single-user private workspace + email/password auth + DB quotas keep V1 auditable and instantly testable by reviewers. |
 
 ---
@@ -582,7 +575,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 
 1. **Remaining Privacy Surface (7-Day Backups & Cloud Run Region)**: Because `docling-serve`, ONNX embeddings/reranking/NLI, and Cloud Run `vllm` are all self-hosted inside our private GCP project, **zero third-party SaaS APIs ever see user documents or queries**. The remaining privacy surface is limited to encrypted-at-rest GCP storage and 7-day rotating backups (Item 2).
 2. **Deleted Data in Backups**: Nightly `pg_dump` files (7-day rotation) and any Compute Engine disk snapshots still contain purged rows and uploaded files until they age out. A deleted document stays recoverable from backups for up to 7 days. This is disclosed in the README and the delete confirmation dialog.
-3. **Single App VM = Single Point of Failure**: While `vllm` scales independently on Cloud Run, the CPU VM still hosts Postgres, Caddy, Express, and `uploads`. If the VM, its disk, or its zone fails, the app is down and data since the last backup can be lost. Mitigations: a nightly `pg_dump` copied off the VM, a weekly persistent-disk snapshot schedule, `restart: unless-stopped` on every container, and a documented restore procedure. High availability is out of scope for V1.
+3. **Single-Node Runtime = Single Point of Failure**: In V1 (and planned single-VM V2), one host runs Postgres, Express, `docling-serve`, and `uploads`. If the host or disk fails, the app is down and data since the last backup can be lost. High availability is out of scope for V1.
 4. **Indirect Prompt Injection**: No LLM is 100% immune to adversarial instructions inside untrusted documents. Mitigated via 5-layer defense (sanitization + Source Inspector warning + XML isolation + zero tool agency + `SafeMarkdown` blocking `<img>`/`<iframe>`).
 5. **Cloud Run GPU Cold Starts & Regional Quota**: When `min-instances=0`, loading `Qwen/Qwen3-8B` weights into L4 VRAM on the first cold request can take 30–90s, and Cloud Run L4 GPUs require project quota in supported regions. Mitigated by baking/GCS-FUSE-mounting weights, configuring a generous startup probe, setting a `120s` LLM client timeout, and pinning `--min-instances=1` during active evaluation windows.
 6. **Self-Managed VM Security**: We own OS patching and exposure on the Compute Engine VM. The VPC firewall allows only `80`/`443` publicly, with SSH through IAP or a restricted source IP. Postgres and the `api` port are never published outside the Docker network, and unattended security upgrades are enabled.
@@ -593,7 +586,7 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 ## 11. Evaluation Harness & Automated Test Plan
 
 ### 1. Offline Unit & Integration Tests (`Vitest` + Cassettes + Real Postgres/ONNX)
-- **Why `Vitest` + Record-and-Replay Cassettes**: Native TypeScript/ESM execution (`@huggingface/transformers`, `openai`, Zod) without Jest transform workarounds. Real `pgvector:0.8.0-pg16` and CPU ONNX models run directly in CI, while `vllm` SSE streams and `docling-serve` payloads are replayed from recorded cassettes for deterministic, GPU-free PR checks (`pnpm test`). *(Trade-off: cassettes test code/SQL/verifier wiring, not prompt quality—covered by Promptfoo below.)*
+- **Why `Vitest` + Record-and-Replay Cassettes**: Native TypeScript/ESM execution (`@huggingface/transformers`, `openai`, Zod) without Jest transform workarounds. Real `pgvector:0.8.0-pg16` and CPU ONNX models run directly in `Vitest`, while `vllm` SSE streams and `docling-serve` payloads are replayed from recorded cassettes for deterministic, GPU-free checks (`pnpm test`). *(Trade-off: cassettes test code/SQL/verifier wiring, not prompt quality—covered by Promptfoo below.)*
 - **Unit Suites (`apps/api/src/tests/unit/` & `apps/web/src/components/__tests__/`)**: `chunker.ts` (header-repeating splits), `sanitizer.ts`, `retrieval.ts` (RRF + `to_tsquery` sanitization), `rag.ts` (Layer 1 index/number/polarity guards + SSE trailing-citation splitter), and `SafeMarkdown` (`<img>`/`<iframe>`/`javascript:` stripping).
 - **Integration Suites (`apps/api/src/tests/integration/`)**:
   1. `rls.test.ts` — Cross-tenant isolation (API + raw `app_user` SQL + composite FK rejection of cross-tenant links).
@@ -625,42 +618,41 @@ Built for arbitrary user-uploaded PDFs across **4 unseen archetypes** (financial
 
 ### 5. Deliberately Deferred to V2 (Post-V1 Requirement Gathering)
 - **Performance, Load & Cost Benchmarking**: `k6` (`xk6-llm` / `xk6-sse`) SSE cold-vs-warm TTFT & Cloud Run KV-cache cliff testing, 250k-chunk `pgvector` selectivity sweeps (`strict_order` vs. `relaxed_order`), multi-hour `monitorEventLoopDelay` soak profiling, and per-query cost modeling—deferred until real traffic and SLO requirements are gathered. *(V1 covers functional concurrency correctness via `pool.test.ts` and `MAX_CONCURRENT_STREAMS_PER_USER`.)*
-- **Production Testing, CI/CD Gates & Online Observability**:
+- **Automated CI/CD Pipelines, Cloud Deployment & Online Observability**:
+  - **Cloud Deployment & GitHub Actions CI/CD (Deferred to V2)**: Due to infrastructure constraints (lack of provisioned cloud GPU/VM infrastructure for V1), live cloud deployment could not be performed in V1 and the `deploy/` scripts have been removed; both cloud deployment and the GitHub Actions CI/CD workflows (`.github/workflows/ci-cd.yml` and `.github/workflows/deploy-vllm.yml`, marked `will continue in V2`) will continue in V2. V1 runs locally via `pnpm dev` or `docker compose up --build` and is verified with `pnpm typecheck`, `pnpm build`, and `pnpm test`.
   - **OTel Tracing**: Instrumenting retrieval, ONNX rerank, `vllm`, and NLI spans via OpenTelemetry GenAI semantic conventions into a self-hosted **Langfuse** or **Arize Phoenix** instance inside our private GCP project (with raw document text redacted/omitted).
   - **Online Evaluation & Drift Alerts**: Async 5–10% sampling of non-abstained production traffic for reference-free faithfulness, `⚠ unverified` / `⚠ contradicts source` spike tracking, and abstention drift alerts.
   - **Feedback Loop & CI Release Gates**: Anonymized trace-to-`eval/golden.jsonl` promotion for real user failures, plus automated GitHub Actions PR/release gates running `Promptfoo` + `eval/run-eval.ts` to block metric regressions before deploy.
 
 ---
 
-## 12. Delivery: Live Deployment & Commit History
+## 12. Delivery: Local Run, Deployment Status (Deferred to V2) & Commit History
 
-### Live Deployment: CPU Compute Engine VM + Cloud Run L4 GPU (Reviewer Needs No Keys)
+### Deployment Status: Deferred to V2 Due to Infrastructure Constraints
 
-| Item | Choice |
-| :--- | :--- |
-| App VM | Compute Engine **`e2-standard-4`** (4 vCPU, 16 GB RAM, Ubuntu 24.04 LTS, 50 GB balanced persistent disk — runs `caddy`, `web`, `api` + `pg-boss`, `postgres`, and CPU ONNX models) |
-| GPU Inference | **Google Cloud Run** (`1× NVIDIA L4 24 GB VRAM`, 4 vCPU, 16 GiB RAM, same region, `--no-allow-unauthenticated`, `--timeout=600`, `--concurrency=12`, weights baked or GCS-FUSE mounted; `--min-instances=0` idle / `1` during review) |
-| Network | Static external IP + DNS `A` record for the VM domain, VPC firewall allowing only `tcp:80,443` publicly (SSH through IAP), IAM OIDC (or internal VPC ingress) from VM service account to Cloud Run `vllm` |
-| Runtime | Standard Docker Engine + Compose plugin on the VM (installed by `deploy/vm-setup.sh`; no NVIDIA/CUDA host drivers needed) |
-| Containers | VM: `caddy` (HTTPS), `web` (Next.js), `api` (Express + worker + ONNX pool), `docling` (`docling-serve`), `postgres` (`pgvector/pgvector:0.8.0-pg16`), all `restart: unless-stopped`<br>Cloud Run: `vllm` (`vllm/vllm-openai` serving `Qwen/Qwen3-8B`, `--enforce-eager`) |
-| Data | VM Docker volumes `pgdata`, `uploads`, `caddy_data`, `hf_cache` (ONNX models) on persistent disk; optional GCS bucket for Cloud Run `Qwen3-8B` weights |
-| Secrets | `.env` on the VM only (`chmod 600`, never committed) |
-| Backups | Nightly `pg_dump` via cron (7-day rotation, copied off the VM) plus a weekly disk snapshot schedule |
+> [!NOTE]
+> **Due to infrastructure constraints (no cloud GPU / Compute Engine VM infrastructure available for V1), live cloud deployment could not be completed in V1 and will continue in V2.** The `deploy/` scripts, `Caddyfile`, `docker-compose.prod.yml`, and automated GitHub Actions CI/CD workflows (`.github/workflows/ci-cd.yml`, `.github/workflows/deploy-vllm.yml`) have been removed/paused for V1 and will resume in V2.
 
-Deploying:
+For V1 evaluation, the entire application runs locally with **one command**:
+
 ```bash
-# 1. Deploy private vLLM (Qwen/Qwen3-8B) service to Cloud Run (L4 GPU)
-./deploy/cloudrun-vllm/deploy.sh          # Prints the Cloud Run LLM_BASE_URL
-
-# 2. On the CPU VM (after deploy/vm-setup.sh)
-git clone <repo> && cd Chat_With_Your_Docs_Virallens
-cp .env.example .env && nano .env        # DOMAIN, Cloud Run LLM_BASE_URL, LLM_AUTH_MODE=gcp-iam, secrets
-docker compose up -d --build
-docker compose exec api pnpm db:migrate
+cp .env.example .env
+pnpm install
+pnpm dev          # Starts Postgres (pgvector), Docling, Ollama (qwen3:4b-instruct), DB migrations, API (:4000), and Web (:3000)
 ```
 
-- Runs **100% self-hosted** with **zero external SaaS keys** (`docling-serve` + ONNX embeddings/reranker/NLI on the VM, `vllm` + `Qwen/Qwen3-8B` in our private Cloud Run GPU service), protected by per-user quotas (20 docs, 20 MB and 100 pages per file, 100 messages/day), `express-rate-limit`, Cloud Run `--max-instances`, and GCP billing alerts.
-- The live URL and a seeded demo account are added at the top of this README once deployed.
+### Target Production Architecture (To Continue in V2)
+
+| Item | Planned V2 Choice |
+| :--- | :--- |
+| App VM | Compute Engine **`e2-standard-4`** (4 vCPU, 16 GB RAM, Ubuntu 24.04 LTS — runs reverse proxy, `web`, `api` + `pg-boss`, `postgres`, and CPU ONNX models) |
+| GPU Inference | **Google Cloud Run** (`1× NVIDIA L4 24 GB VRAM`, `--no-allow-unauthenticated`, `--timeout=600`, `--concurrency=12`) |
+| Network | Static external IP + DNS `A` record, VPC firewall (`tcp:80,443`), IAM OIDC from VM service account to Cloud Run `vllm` |
+| Runtime | Docker Engine + Compose plugin on the VM; no NVIDIA/CUDA host drivers needed |
+| Containers | VM: reverse proxy, `web`, `api`, `docling`, `postgres`<br>Cloud Run: `vllm` (`Qwen/Qwen3-8B`, `--enforce-eager`) |
+| Data & Secrets | VM Docker volumes (`pgdata`, `uploads`, `hf_cache`); `.env` on VM only (never committed); nightly `pg_dump` (7-day rotation) |
+
+- Runs **100% self-hosted** with **zero external SaaS keys** (`docling-serve` + ONNX embeddings/reranker/NLI locally/on VM, `ollama` locally or `vllm` on Cloud Run in V2), protected by per-user quotas (20 docs, 20 MB and 100 pages per file, 100 messages/day), `express-rate-limit`, and `MAX_CONCURRENT_STREAMS_PER_USER=2`.
 
 ### Commit History
 The brief asks for the repository history, so history is part of the deliverable:
@@ -673,29 +665,26 @@ The brief asks for the repository history, so history is part of the deliverable
 
 ---
 
-## 13. Planned Local Startup & Environment Variables
+## 13. Local Startup & Environment Variables
 
 ```bash
 cp .env.example .env
-docker compose up --build        # Open http://localhost (Caddy serves plain HTTP when DOMAIN=localhost)
+pnpm dev          # Starts local Docker infra (postgres, ollama, docling) + API (:4000) + Web (:3000)
 ```
 
 ```env
-# Domain: "localhost" for local dev, your real domain on the GCP VM (Caddy then gets a TLS cert automatically)
-DOMAIN=localhost
-
-# Database (pgvector/pgvector:0.8.0-pg16 container)
+# PostgreSQL (pgvector/pgvector:0.8.0-pg16 container)
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=localdevpassword
 POSTGRES_DB=chatdocs
-DATABASE_URL=postgresql://app_user:app_user_secret@postgres:5432/chatdocs
-PGBOSS_DATABASE_URL=postgresql://pgboss_user:pgboss_secret@postgres:5432/chatdocs
-MIGRATION_DATABASE_URL=postgresql://postgres:localdevpassword@postgres:5432/chatdocs
+DATABASE_URL=postgresql://app_user:app_user_secret@127.0.0.1:5432/chatdocs
+PGBOSS_DATABASE_URL=postgresql://pgboss_user:pgboss_secret@127.0.0.1:5432/chatdocs
+MIGRATION_DATABASE_URL=postgresql://postgres:localdevpassword@127.0.0.1:5432/chatdocs
 
 # App & Security
-ALLOWED_ORIGIN=http://localhost        # https://<your-domain> in production
-TRUST_PROXY_HOPS=1                     # Exactly one proxy: Caddy
-COOKIE_SECURE=false                    # true in production
+ALLOWED_ORIGIN=http://localhost:3000
+TRUST_PROXY_HOPS=1
+COOKIE_SECURE=false                    # true behind HTTPS in production (V2)
 SESSION_TTL_DAYS=7
 UPLOAD_DIR=/data/uploads
 
