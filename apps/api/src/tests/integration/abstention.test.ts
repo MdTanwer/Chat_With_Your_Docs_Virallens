@@ -109,10 +109,10 @@ describe('Hybrid search, RLS isolation, abstention & summary routing integration
         return passages.map((passage) => {
           const p = passage.toLowerCase();
           if (q.includes('__boundary_below__')) {
-            return p.includes('30 calendar days') ? 0.34 : 0.05;
+            return p.includes('30 calendar days') ? 0.19 : 0.05;
           }
           if (q.includes('__boundary_rerank_exact__')) {
-            return p.includes('30 calendar days') ? 0.35 : 0.05;
+            return p.includes('30 calendar days') ? 0.2 : 0.05;
           }
           if (q.includes('__boundary_cosine_above__')) {
             return p.includes('30 calendar days') ? 0.2 : 0.05;
@@ -495,7 +495,7 @@ describe('Hybrid search, RLS isolation, abstention & summary routing integration
   });
 
   it('enforces exact abstention threshold boundaries and handles reranker vs cosine disagreements', async () => {
-    // 0.34 rerank (<0.35) AND 0.44 cosine (<0.45) -> abstains
+    // 0.19 rerank (<0.20) -> abstains
     const belowBoth = await retrieveContext({
       userId: userAId,
       query: '__boundary_below__',
@@ -504,7 +504,7 @@ describe('Hybrid search, RLS isolation, abstention & summary routing integration
     });
     expect(belowBoth.kind).toBe('abstain');
 
-    // Exact 0.35 rerank threshold passes even with low 0.2 cosine
+    // Exact 0.20 rerank threshold passes even with low 0.2 cosine
     const rerankExact = await retrieveContext({
       userId: userAId,
       query: '__boundary_rerank_exact__',
@@ -513,7 +513,7 @@ describe('Hybrid search, RLS isolation, abstention & summary routing integration
     });
     expect(rerankExact.kind).toBe('context');
     if (rerankExact.kind === 'context') {
-      expect(rerankExact.maxRerankScore).toBe(0.35);
+      expect(rerankExact.maxRerankScore).toBe(0.2);
     }
 
     // Cosine just below 0.45 (0.449) with low rerank (0.2) abstains; just above (0.451) passes
@@ -533,14 +533,14 @@ describe('Hybrid search, RLS isolation, abstention & summary routing integration
     });
     expect(cosAbove.kind).toBe('context');
 
-    // Disagreement 1: low rerank (0.15 < 0.35) + high cosine (0.85 >= 0.45) -> passes
+    // Disagreement 1: low rerank (0.15 < 0.35) + high cosine (0.85 >= 0.45) -> reranker abstains (false-friend protection), cosine fallback passes
     const lowRerankHighCos = await retrieveContext({
       userId: userAId,
       query: '__disagree_low_rerank_high_cosine__',
       documentIds: [docA1Id],
       useReranker: true,
     });
-    expect(lowRerankHighCos.kind).toBe('context');
+    expect(lowRerankHighCos.kind).toBe('abstain');
 
     // Disagreement 2: high rerank (0.85 >= 0.35) + low cosine (0.1 < 0.45) -> passes reranker, abstains cosine fallback
     const highRerankPath = await retrieveContext({

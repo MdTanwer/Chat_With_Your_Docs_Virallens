@@ -16,7 +16,7 @@ const {
     EMBEDDING_DIMENSIONS: 768,
     RERANK_MAX_CANDIDATES: 25,
     RERANKER_MAX_TOKENS: 512,
-    RERANK_ABSTENTION_THRESHOLD: 0.35,
+    RERANK_ABSTENTION_THRESHOLD: 0.2,
     COSINE_ABSTENTION_THRESHOLD: 0.45,
     LLM_BASE_URL: 'http://127.0.0.1:11434/v1',
     LLM_AUTH_MODE: 'api-key' as 'api-key' | 'gcp-iam',
@@ -216,10 +216,10 @@ describe('AI services unit tests', () => {
       ).rejects.toThrow('Invalid reranker score at index 1');
     });
 
-    it('shouldAbstain is order-independent and applies reranker + cosine fallback thresholds', () => {
+    it('shouldAbstain is order-independent and treats cross-encoder rerankScore as authoritative', () => {
       expect(shouldAbstain([])).toBe(true);
       expect(
-        shouldAbstain([{ rerankScore: 0.2, cosineSimilarity: 0.3 }])
+        shouldAbstain([{ rerankScore: 0.15, cosineSimilarity: 0.3 }])
       ).toBe(true);
       // Even if lowest score is first (unsorted), max rerankScore 0.8 prevents abstention
       expect(
@@ -228,18 +228,16 @@ describe('AI services unit tests', () => {
           { rerankScore: 0.8, cosineSimilarity: 0.2 },
         ])
       ).toBe(false);
+      // High bi-encoder cosine similarity must NOT rescue a low cross-encoder score (false-friend protection)
       expect(
-        shouldAbstain([{ rerankScore: 0.2, cosineSimilarity: 0.6 }])
-      ).toBe(false);
-      // Exact threshold boundaries (0.35 rerank, 0.45 cosine) do NOT abstain
+        shouldAbstain([{ rerankScore: 0.15, cosineSimilarity: 0.85 }])
+      ).toBe(true);
+      // Exact reranker threshold boundary (0.20) does NOT abstain; 0.199 abstains
       expect(
-        shouldAbstain([{ rerankScore: 0.35, cosineSimilarity: 0.0 }])
-      ).toBe(false);
-      expect(
-        shouldAbstain([{ rerankScore: 0.0, cosineSimilarity: 0.45 }])
+        shouldAbstain([{ rerankScore: 0.2, cosineSimilarity: 0.0 }])
       ).toBe(false);
       expect(
-        shouldAbstain([{ rerankScore: 0.349 }])
+        shouldAbstain([{ rerankScore: 0.199, cosineSimilarity: 0.9 }])
       ).toBe(true);
     });
 

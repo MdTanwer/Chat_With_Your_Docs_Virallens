@@ -38,7 +38,7 @@ const MISSING_CITATION_REASON =
 const CONDITIONAL_EXCEPTION_REGEX =
   /\b(?:unless|except(?:\s+(?:when|if|for|on|in))?|provided\s+that|exempt(?:\s+from)?)\b/i;
 const EXCEPTION_CUE_REGEX =
-  /\b(?:exception|exceptions|exempt|unless|except|allow(?:s|ed)?|permissible|permitted|waiv(?:e|ed)|because|due\s+to|since)\b/i;
+  /\b(?:exception|exceptions|exempt|unless|except|allow(?:s|ed)?|permissible|permitted|waiv(?:e|ed)|not\s+(?:be\s+)?rejected|not\s+apply|because|due\s+to|since)\b/i;
 
 const MULTIPLIER_MAP: Record<string, number> = {
   k: 1_000,
@@ -680,16 +680,10 @@ export function selectBestEvidenceWindow(
   let order = 0;
 
   for (const chunk of citedChunks) {
-    const headerParts: string[] = [];
-    if (chunk.documentTitle?.trim()) {
-      headerParts.push(`Document: ${chunk.documentTitle.trim()}`);
-    }
-    if (chunk.sectionPath?.trim()) {
-      headerParts.push(`Section: ${chunk.sectionPath.trim()}`);
-    }
-    const headerSpan = headerParts.length > 0 ? [headerParts.join(' | ')] : [];
-    const spans = [...headerSpan, ...extractCandidateSpans(chunk.rawContent)];
-    for (const span of spans) {
+    const bodySpans = extractCandidateSpans(chunk.rawContent);
+    const bodyScored: Array<{ text: string; score: number; order: number }> = [];
+
+    for (const span of bodySpans) {
       const spanWords = tokenizeContentWords(span);
       const spanNums = extractNormalizedNumbers(span);
       let score = 0;
@@ -702,18 +696,49 @@ export function selectBestEvidenceWindow(
       }
 
       if (score > 0) {
-        scored.push({ text: span, score, order: order++ });
+        bodyScored.push({ text: span, score, order: order++ });
       }
     }
+
+    const headerParts: string[] = [];
+    if (chunk.documentTitle?.trim()) {
+      headerParts.push(`Document: ${chunk.documentTitle.trim()}`);
+    }
+    if (chunk.sectionPath?.trim()) {
+      headerParts.push(`Section: ${chunk.sectionPath.trim()}`);
+    }
+    const headerText = headerParts.join(' | ');
+    let headerScore = 0;
+    if (headerText) {
+      const bodyTextLower = bodyScored.map((b) => b.text).join(' ').toLowerCase();
+      for (const word of tokenizeContentWords(headerText)) {
+        if (hypoWords.has(word) && !bodyTextLower.includes(word)) headerScore += 2;
+      }
+      for (const num of extractNormalizedNumbers(headerText)) {
+        if (hypoNums.has(num) && !bodyTextLower.includes(num)) headerScore += 5;
+      }
+    }
+
+    if (bodyScored.length === 0 && headerScore > 0) {
+      scored.push({ text: headerText, score: headerScore, order: order++ });
+    } else if (bodyScored.length > 0 && headerScore >= 2) {
+      scored.push({ text: headerText, score: headerScore, order: order++ });
+    }
+    scored.push(...bodyScored);
   }
 
   if (scored.length === 0) {
     return '';
   }
 
-  const topSelected = [...scored]
+  const topScore = Math.max(...scored.map((s) => s.score));
+  const minAcceptedScore =
+    topScore >= 8 ? Math.max(4, Math.floor(topScore * 0.5)) : topScore >= 6 ? 4 : 1;
+  const filtered = scored.filter((s) => s.score >= minAcceptedScore);
+
+  const topSelected = [...filtered]
     .sort((a, b) => b.score - a.score || a.order - b.order)
-    .slice(0, 3)
+    .slice(0, topScore >= 8 ? 2 : 3)
     .sort((a, b) => a.order - b.order);
 
   let combined = '';
@@ -730,7 +755,7 @@ export function selectBestEvidenceWindow(
 function extractExplanationSubClauses(hypothesis: string): string[] {
   const candidates = new Set<string>();
   const splitParts = hypothesis.split(
-    /(?:,\s*(?:as|because|since|given\s+that|when)\s+|\s+(?:because|since)\s+)/i
+    /(?:,\s*(?:as|because|since|if|when|provided\s+that|given\s+that)\s+|\s+(?:because|since|if|when|provided\s+that)\s+)/i
   );
   for (const part of splitParts.slice(1)) {
     const trimmed = part.trim();
@@ -869,10 +894,20 @@ async function resolveConditionalExceptionContradiction(
   });
   if (subClauses.length === 0) return null;
 
+  const exceptionBody = exceptionTail
+    .replace(CONDITIONAL_EXCEPTION_REGEX, '')
+    .replace(/^[\s,:-]+/, '')
+    .trim();
+
   try {
-    const subScores = await runNli(
-      subClauses.map((clause) => ({ premise: fittedPremise, hypothesis: clause }))
-    );
+    const nliPairs = subClauses.flatMap((clause) => {
+      const pairs = [{ premise: fittedPremise, hypothesis: clause }];
+      if (exceptionBody && exceptionBody !== fittedPremise) {
+        pairs.push({ premise: exceptionBody, hypothesis: clause });
+      }
+      return pairs;
+    });
+    const subScores = await runNli(nliPairs);
     const passing = subScores.find(
       (s) =>
         s &&
@@ -896,6 +931,7 @@ function cleanHypothesis(unitText: string): string {
     .replace(CITATION_REGEX, '')
     .replace(/^\s*(?:[-*+]|\d+\.)\s+/, '')
     .replace(/\|/g, ' ')
+    .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -914,7 +950,55 @@ async function fitPremiseWithFallback(
 }
 
 /**
+ * Splits a multi-clause sentence with prose-separated citation groups (e.g.,
+ * "Policy A caps meals at $60 [1], whereas Policy B caps meals at $72 [2].")
+ * into atomic citation-scoped clauses so each chunk is verified only against its own claim.
+ * Clustered citations like "Fact [1][2]." are left unsplit.
+ */
+function splitCitationScopedClauses(text: string): string[] | null {
+  const groupRegex = /(?:\[\d+\])+/g;
+  const groups: Array<{ start: number; end: number }> = [];
+  for (const match of text.matchAll(groupRegex)) {
+    if (match.index !== undefined) {
+      groups.push({ start: match.index, end: match.index + match[0].length });
+    }
+  }
+  if (groups.length < 2) return null;
+
+  // Verify at least one pair of citation groups is separated by meaningful prose (>= 8 non-space chars).
+  let hasProseBetween = false;
+  for (let i = 0; i < groups.length - 1; i += 1) {
+    const gap = text.slice(groups[i]!.end, groups[i + 1]!.start).replace(/\s+/g, '');
+    if (gap.length >= 8) {
+      hasProseBetween = true;
+      break;
+    }
+  }
+  if (!hasProseBetween) return null;
+
+  const clauses: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    const grp = groups[i]!;
+    let rawClause = text.slice(cursor, grp.end).trim();
+    if (i > 0) {
+      rawClause = rawClause
+        .replace(/^[,;:\s]+/, '')
+        .replace(/^(?:whereas|while|however|although|and|but)\b[,:\s]*/i, '')
+        .trim();
+    }
+    if (rawClause.length > 0) {
+      clauses.push(rawClause);
+    }
+    cursor = grp.end;
+  }
+
+  return clauses.length >= 2 ? clauses : null;
+}
+
+/**
  * Runs 2-layer citation verification on one logical unit:
+ * - Splits prose-separated multi-citation clauses into atomic sub-claims when present.
  * - Code blocks and non-factual headings/separators are skipped.
  * - Layer 1 checks citation index bounds, malformed citations, missing citations,
  *   structured NumericFact matching (value, sign, currency, unit, %, date), and relevance.
@@ -922,6 +1006,96 @@ async function fitPremiseWithFallback(
  *   retaining only citations that actually support the claim and failing closed if NLI is unavailable.
  */
 export async function verifyLogicalUnit(
+  unitText: string,
+  chunks: RankedContextChunk[],
+  options: {
+    skipNli?: boolean;
+    isTableHeader?: boolean;
+    inCodeBlock?: boolean;
+    question?: string;
+  } = {}
+): Promise<UnitVerificationResult> {
+  if (!options.inCodeBlock && !options.isTableHeader) {
+    const {
+      sanitizedText: preSanitized,
+      invalidIndices,
+      malformedCitations,
+    } = extractAndSanitizeCitations(unitText, chunks.length);
+    const clauses =
+      invalidIndices.length === 0 && malformedCitations.length === 0
+        ? splitCitationScopedClauses(preSanitized)
+        : null;
+    if (clauses) {
+      const clauseResults = await Promise.all(
+        clauses.map((clause) => verifySingleLogicalUnit(clause, chunks, options))
+      );
+      if (clauseResults.some((r) => r.verificationStatus === 'nli_unavailable')) {
+        const failed = clauseResults.find(
+          (r) => r.verificationStatus === 'nli_unavailable'
+        )!;
+        return {
+          ...failed,
+          text: preSanitized,
+        };
+      }
+
+      const supportedSet = new Set<number>();
+      const verifByIdx = new Map<number, CitationVerification>();
+      for (const r of clauseResults) {
+        for (const idx of r.citedIndices) supportedSet.add(idx);
+        for (const cv of r.citationVerifications ?? []) {
+          const prev = verifByIdx.get(cv.index);
+          if (!prev || (!prev.supported && cv.supported)) {
+            verifByIdx.set(cv.index, cv);
+          }
+        }
+      }
+
+      const contra = clauseResults.find((r) => r.contradictsSource);
+      const unverif = clauseResults.find((r) => r.unverified);
+      const citedIndices = [...supportedSet].sort((a, b) => a - b);
+      const citationVerifications = [...verifByIdx.values()].sort(
+        (a, b) => a.index - b.index
+      );
+
+      if (contra) {
+        return {
+          text: preSanitized,
+          citedIndices,
+          unverified: true,
+          contradictsSource: true,
+          reason: contra.reason,
+          verificationStatus: 'contradicts_source',
+          citationVerifications,
+        };
+      }
+      if (unverif) {
+        return {
+          text: preSanitized,
+          citedIndices,
+          unverified: true,
+          contradictsSource: false,
+          reason: unverif.reason,
+          verificationStatus: 'unverified',
+          citationVerifications,
+        };
+      }
+      return {
+        text: preSanitized,
+        citedIndices,
+        unverified: false,
+        contradictsSource: false,
+        reason: null,
+        verificationStatus: 'verified',
+        citationVerifications,
+      };
+    }
+  }
+
+  return verifySingleLogicalUnit(unitText, chunks, options);
+}
+
+async function verifySingleLogicalUnit(
   unitText: string,
   chunks: RankedContextChunk[],
   options: {
@@ -1036,7 +1210,11 @@ export async function verifyLogicalUnit(
     citedPairs.map(async ({ idx, chunk }) => {
       const rawWindow = selectBestEvidenceWindow(hypothesis, [chunk]);
       const fittedPremise = await fitPremiseWithFallback(rawWindow, hypothesis);
-      const chunkFacts = extractNumericFacts(chunk.rawContent);
+      const chunkFacts = extractNumericFacts(
+        [chunk.documentTitle, chunk.sectionPath, chunk.rawContent]
+          .filter(Boolean)
+          .join(' ')
+      );
       const missingFacts = unitFacts.filter(
         (f) => !numericFactMatchesSource(f, chunkFacts)
       );

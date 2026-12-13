@@ -55,18 +55,13 @@ export async function rerankChunks<T extends RerankableChunk>(
 
 /**
  * Calibrated abstention gate (order-independent): abstains when no chunks exist
- * or when both max cross-encoder score and max cosine similarity fall below
- * thresholds calibrated on eval/golden.jsonl.
+ * or when the highest cross-encoder reranker score falls below `RERANK_ABSTENTION_THRESHOLD`.
+ * Bi-encoder cosine fallback thresholding is handled separately when the reranker is disabled/unavailable.
  */
 export function shouldAbstain(
   chunks: Array<{ rerankScore: number; cosineSimilarity?: number }>
 ): boolean {
   if (chunks.length === 0) return true;
   const maxRerank = Math.max(...chunks.map((c) => c.rerankScore));
-  const maxCosine = Math.max(...chunks.map((c) => c.cosineSimilarity ?? 0));
-
-  return (
-    maxRerank < env.RERANK_ABSTENTION_THRESHOLD &&
-    maxCosine < env.COSINE_ABSTENTION_THRESHOLD
-  );
+  return maxRerank < env.RERANK_ABSTENTION_THRESHOLD;
 }

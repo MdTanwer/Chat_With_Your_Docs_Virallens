@@ -17,6 +17,8 @@ import { rerankChunks, shouldAbstain } from './reranker.ts';
 
 const MAX_TSQUERY_TOKENS = 20;
 const MAX_SUMMARY_INTENT_CHARS = 140;
+const MIN_CONTEXT_RERANK_SCORE = 0.05;
+const MAX_CHUNKS_PER_DOC_PRIMARY = 2;
 
 const ENGLISH_STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'by', 'can',
@@ -123,6 +125,49 @@ export function fuseWithRrf(
     if (cosDiff !== 0) return cosDiff;
     return a.id.localeCompare(b.id);
   });
+}
+
+/**
+ * Selects high-signal, document-diversified context chunks from reranked candidates:
+ * - Always retains the top-1 reranked chunk once abstention gating passes.
+ * - Caps chunks per document in pass 1 (`MAX_CHUNKS_PER_DOC_PRIMARY`) so a single verbose
+ *   document cannot crowd out matching passages from other documents on comparison queries.
+ * - Prunes low-relevance tail noise below `MIN_CONTEXT_RERANK_SCORE` to improve context precision.
+ */
+export function selectContextChunks<
+  T extends { documentId: string; rerankScore: number },
+>(reranked: T[], maxChunks: number): T[] {
+  if (reranked.length === 0 || maxChunks <= 0) return [];
+
+  const selected: T[] = [];
+  const selectedIdx = new Set<number>();
+  const perDocCount = new Map<string, number>();
+
+  for (let i = 0; i < reranked.length && selected.length < maxChunks; i += 1) {
+    const chunk = reranked[i];
+    if (!chunk) continue;
+    if (i > 0 && chunk.rerankScore < MIN_CONTEXT_RERANK_SCORE) {
+      break;
+    }
+    const docCount = perDocCount.get(chunk.documentId) ?? 0;
+    if (docCount >= MAX_CHUNKS_PER_DOC_PRIMARY) {
+      continue;
+    }
+    selected.push(chunk);
+    selectedIdx.add(i);
+    perDocCount.set(chunk.documentId, docCount + 1);
+  }
+
+  // Pass 2: if slots remain and high-confidence chunks (>= 0.10) exist from the same doc, include them.
+  for (let i = 0; i < reranked.length && selected.length < maxChunks; i += 1) {
+    if (selectedIdx.has(i)) continue;
+    const chunk = reranked[i];
+    if (!chunk || chunk.rerankScore < 0.1) break;
+    selected.push(chunk);
+    selectedIdx.add(i);
+  }
+
+  return selected;
 }
 
 function normalizeDocumentIds(documentIds?: string[]): string[] | undefined {
@@ -265,9 +310,10 @@ export async function retrieveContext(
         };
       }
 
-      const chunks: RankedContextChunk[] = reranked
-        .slice(0, maxContextChunks)
-        .map(({ content: _content, ...chunk }) => chunk);
+      const chunks: RankedContextChunk[] = selectContextChunks(
+        reranked,
+        maxContextChunks
+      ).map(({ content: _content, ...chunk }) => chunk);
 
       return {
         kind: 'context',

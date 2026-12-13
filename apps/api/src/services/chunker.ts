@@ -20,7 +20,7 @@ export type {
 // while keeping chunks compact and compatible with vLLM (Qwen/Qwen3-8B).
 const DEFAULT_PROSE_TARGET_TOKENS = 425;
 const DEFAULT_PROSE_OVERLAP_TOKENS = 60;
-const DEFAULT_TABLE_MAX_TOKENS = 450;
+const DEFAULT_TABLE_MAX_TOKENS = 200;
 
 function sha256(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex');

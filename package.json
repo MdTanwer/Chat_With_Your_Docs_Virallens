@@ -23,8 +23,11 @@
     "db:up": "docker compose -f compose/postgres.yml up -d --wait",
     "db:down": "docker compose -f compose/postgres.yml down",
     "db:migrate": "pnpm --filter @repo/api db:migrate",
-    "eval": "tsx eval/run-eval.ts",
-    "eval:nli": "tsx eval/verify-nli-eval.ts"
+    "eval": "pnpm --filter @repo/api exec tsx ../../eval/run-all.ts",
+    "eval:retrieval": "pnpm --filter @repo/api exec tsx ../../eval/run-eval.ts",
+    "eval:nli": "pnpm --filter @repo/api exec tsx ../../eval/verify-nli-eval.ts",
+    "eval:e2e": "pnpm --filter @repo/api exec tsx ../../eval/e2e-llm-eval.ts",
+    "eval:promptfoo": "npx --yes promptfoo eval -c eval/promptfoo.yaml"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

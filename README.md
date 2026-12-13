@@ -1,8 +1,8 @@
 # Chat With Your Documents — Production Architecture & Implementation Plan
 
 > **Project**: ViralLens Take-Home — Multi-Tenant, Verifiable RAG Document Assistant  
-> **Stack**: **100% TypeScript** application code — Next.js (App Router) + Tailwind CSS frontend, single-process Express.js API + `pg-boss` worker backend, PostgreSQL 16 (`pgvector` ≥ 0.8 + Full-Text Search + Row-Level Security), **self-hosted vLLM (`Qwen/Qwen3-8B`) on Google Cloud Run (L4 GPU)** for synthesis, **in-process ONNX `worker_threads` pool** on VM CPU for embeddings (`Xenova/bge-base-en-v1.5`, 768 dims), cross-encoder reranking (`Xenova/bge-reranker-base`), and citation NLI (`Xenova/nli-deberta-v3-small`), and a **self-hosted `docling-serve`** container for private PDF table extraction & OCR. **Zero external SaaS AI/parsing APIs.**  
-> **Goal**: Ship a focused, production-grade V1 in 48 hours that solves real-world document QA failure modes: hallucinations, data leaks, stale document versions, broken PDF tables, untrusted documents, and incomplete deletions.
+> **Stack**: **100% TypeScript** application code — Next.js (App Router) + Tailwind CSS frontend, single-process Express.js API + `pg-boss` worker backend, PostgreSQL 16 (`pgvector` ≥ 0.8 + Full-Text Search + Row-Level Security), **local Ollama (`qwen3:4b-instruct`)** for V1 synthesis (with **vLLM `Qwen/Qwen3-8B` on Cloud Run L4 GPU** planned for V2), **in-process ONNX `worker_threads` pool** for embeddings (`Xenova/bge-base-en-v1.5`, 768 dims), cross-encoder reranking (`Xenova/bge-reranker-base`), and citation NLI (`Xenova/nli-deberta-v3-small`), and a **self-hosted `docling-serve`** container for private PDF table extraction & OCR. **Zero external SaaS AI/parsing APIs.**  
+> **Goal**: Ship a focused, verifiable V1 in 48 hours that runs locally with one command (`pnpm dev`) and solves real-world document QA failure modes: hallucinations, data leaks, stale document versions, broken PDF tables, untrusted documents, and incomplete deletions.
 
 ---
 
@@ -12,8 +12,8 @@ Every quote from early users in the product brief maps directly to a concrete en
 
 | User Quote | Root Engineering Problem | Production Solution in This Architecture |
 | :--- | :--- | :--- |
-| *"I make real decisions based on these answers. A wrong answer is worse than no answer, and I need to see where each answer came from."* | Hallucination, weak retrieval, unverified citations, and ambiguous summary queries. | **Hybrid Search** (`pgvector` 0.8 iterative HNSW + Postgres OR-based English `tsvector` FTS) fused via **RRF** (for ranking only), **in-process ONNX Cross-Encoder Reranking (`Xenova/bge-reranker-base`)** with calibrated **Abstention Thresholds** (reranker score + cosine-similarity fallback), single-document summary routing (labeled *auto-generated summary*), **block-buffered citation verification** with visible `⚠ unverified` / `⚠ contradicts source` markers, a click-to-inspect **Source Panel with a Real PDF Page Viewer** (`pdfjs-dist` canvas rendering at `Page N` with excerpt text highlighting via tenant-scoped `GET /api/documents/:id/file`, keeping strict CSP intact), and a collapsible **Decision & Verification Panel (`decision_trace`)** showing search scope, rewritten follow-up queries, plain-English abstention explanations, and per-claim failure reasons. |
-| *"My documents are private. Nobody else should ever see them, or anything taken from them."* | Cross-tenant leakage, third-party SaaS data exposure, missing `WHERE` clauses, cross-tenant FK links, pooled DB connections, unrevoked tokens, CSRF, or logs. | **Zero External SaaS APIs + Defense-in-Depth Multi-Tenancy**: self-hosted `docling-serve`, ONNX models, and private IAM-authenticated Cloud Run `vllm` keep 100% of bytes inside our GCP project; revocable opaque session cookies + `Origin` CSRF check; **PostgreSQL `FORCE ROW LEVEL SECURITY`** (`SET LOCAL app.current_user_id`); **composite FKs `(id, user_id)`**; non-superuser `app_user`; user-prefixed storage; and content-free logs. |
+| *"I make real decisions based on these answers. A wrong answer is worse than no answer, and I need to see where each answer came from."* | Hallucination, weak retrieval, unverified citations, and ambiguous summary queries. | **Hybrid Search** (`pgvector` 0.8 iterative HNSW + Postgres OR-based English `tsvector` FTS) fused via **RRF** (for ranking only), **in-process ONNX Cross-Encoder Reranking (`Xenova/bge-reranker-base`)** with calibrated **reranker-authoritative Abstention** (`RERANK_ABSTENTION_THRESHOLD = 0.20`, cosine fallback `0.45`), single-document summary routing (labeled *auto-generated summary*), **block-buffered citation verification** with visible `⚠ unverified` / `⚠ contradicts source` markers, a click-to-inspect **Source Panel with a Real PDF Page Viewer** (`pdfjs-dist` canvas rendering at `Page N` with excerpt text highlighting via tenant-scoped `GET /api/documents/:id/file`, keeping strict CSP intact), and a collapsible **Decision & Verification Panel (`decision_trace`)**. |
+| *"My documents are private. Nobody else should ever see them, or anything taken from them."* | Cross-tenant leakage, third-party SaaS data exposure, missing `WHERE` clauses, cross-tenant FK links, pooled DB connections, unrevoked tokens, CSRF, or logs. | **Zero External SaaS APIs + Defense-in-Depth Multi-Tenancy**: self-hosted `docling-serve`, local ONNX models, and local `ollama` (`qwen3:4b-instruct`) keep 100% of bytes on-host (V2 targets private IAM-authenticated Cloud Run `vllm`); revocable opaque session cookies + `Origin` CSRF check; **PostgreSQL `FORCE ROW LEVEL SECURITY`** (`SET LOCAL app.current_user_id`); **composite FKs `(id, user_id)`**; non-superuser `app_user`; user-prefixed storage; and content-free logs. |
 | *"I often upload a newer version of a document. I can't have answers coming from the old one."* | Stale chunks lingering in search; accidental filename overwrites; out-of-order concurrent version finishes. | **Explicit Versioning** (`documents` → `document_versions` → `chunks`). On filename clash, UI asks *"New version or separate document?"* New versions ingest while the old stays live, then swap in a **single ACID transaction** that refuses to activate an older version if a higher `version_number` is already active. |
 | *"My files are long PDFs full of tables, not neat text."* | Naive text extractors flatten tables; splitters chop tables mid-row; scanned PDFs fail in text-only extractors. | **Private Self-Hosted PDF Extraction**: TypeScript client calling internal **`docling-serve`** (TableFormer complex tables + built-in OCR for scanned PDFs), rejecting truly blank/corrupt PDFs (`< 50 chars/page` after OCR). **Table-Aware Chunking** keeps tables intact or repeats Markdown headers on every row-group chunk. |
 | *"Half my documents were written by other people. I don't always know what's in them."* | **1. Indirect Prompt Injection (OWASP LLM01)** hidden in untrusted files.<br>**2. Cold-start discovery** on unfamiliar docs. | **1. 5-Layer Defense**: Unicode/HTML sanitization + heuristic flagging (surfaced as a warning in the Source Inspector), XML `<untrusted_document_context>` isolation, strict Instruction Hierarchy, zero external tool agency (OWASP LLM03), and `SafeMarkdown` blocking `<img>`/`<iframe>`.<br>**2. Auto-Discovery**: ingestion generates a summary, topics, and 3 starter questions. |
@@ -65,7 +65,7 @@ Every quote from early users in the product brief maps directly to a concrete en
 | **Hosting & Local Infra** | **Local Docker Compose (`compose/postgres.yml`, `compose/ollama.yml`, `compose/docling.yml`) + `pnpm dev`** | Cloud VM + Cloud Run GPU deployment is deferred to V2 due to infrastructure constraints; V1 runs completely locally with one `pnpm dev` command. |
 | **Supported File Types** | **PDF (`.pdf`) only** | Directly matches the brief's core pain point (*long PDFs full of tables*); keeps validation, parsing, and testing 100% focused. |
 | **PDF Extraction** | **Self-hosted `docling-serve`** (`quay.io/docling-project/docling-serve`, internal Docker network) | Called from our TypeScript `parser.ts` over internal HTTP; delivers TableFormer table structure + built-in OCR for scanned PDFs with **zero data leaving our VM**. |
-| **AI & ML Stack** | • **Synthesis**: **Self-hosted vLLM (`Qwen/Qwen3-8B`) on Cloud Run L4 GPU** via standard `openai` SDK (`LLM_BASE_URL`, `LLM_AUTH_MODE=gcp-iam` OIDC or `LLM_API_KEY`, `enable_thinking: false`, `--enforce-eager`, `120s` timeout)<br>• **Embeddings (Pinned for V1)**: **ONNX `Xenova/bge-base-en-v1.5`** (`VECTOR(768)`, L2-normalized, BGE query prefix)<br>• **Reranker**: **ONNX `Xenova/bge-reranker-base`** cross-encoder<br>• **Citation NLI**: **ONNX `Xenova/nli-deberta-v3-small`**<br>*(All three ONNX models run inside a dedicated Node.js `worker_threads` pool on VM CPU with `allow_spinning: "0"`)* | **100% self-hosted end-to-end** — zero third-party AI/parsing keys, zero document bytes leave our GCP project, 24 GB of Cloud Run L4 VRAM stays dedicated to `Qwen/Qwen3-8B`, and `worker_threads` isolation keeps Express SSE event-loop lag < 50 ms. |
+| **AI & ML Stack** | • **Synthesis (V1 Local / V2 Cloud Run)**: **Local Ollama (`qwen3:4b-instruct`)** in V1 via standard `openai` SDK (`LLM_BASE_URL`, `LLM_AUTH_MODE=api-key`, `reasoning_effort=none`, `120s` timeout); **vLLM (`Qwen/Qwen3-8B`) on Cloud Run L4 GPU** (`gcp-iam`) planned for V2.<br>• **Embeddings (Pinned for V1)**: **ONNX `Xenova/bge-base-en-v1.5`** (`VECTOR(768)`, L2-normalized, BGE query prefix)<br>• **Reranker**: **ONNX `Xenova/bge-reranker-base`** cross-encoder<br>• **Citation NLI**: **ONNX `Xenova/nli-deberta-v3-small`**<br>*(All three ONNX models run inside a dedicated Node.js `worker_threads` pool on CPU)* | **100% self-hosted end-to-end** — zero third-party AI/parsing keys, zero document bytes leave the host, and `worker_threads` isolation keeps Express SSE event-loop lag minimal. |
 | **Auth & Security** | Email + Password (`argon2`) + **Revocable Opaque Session Cookie** (`sessions` table) + **`Origin` CSRF check** + **`trust proxy`** + **`express-rate-limit`** | Instant revocation on logout, protected against cross-origin CSRF and proxy IP-spoofing. |
 
 ### Why `pg` Instead of an ORM (e.g. Prisma)
@@ -145,8 +145,8 @@ Key safeguards:
    - Scanned PDFs are OCR'd automatically by `docling-serve`. Only truly blank or corrupt PDFs yielding `< 50 chars/page` after OCR fail cleanly with `"This PDF appears to be blank or unreadable."`
 4. **Table-Aware Chunking** (`apps/api/src/services/chunker.ts`):
    - Tracks `page_number` and heading breadcrumb (`H1 > H2 > H3`).
-   - Prose: 450–600 tokens, 60-token overlap on paragraph/sentence boundaries.
-   - Tables: kept whole if ≤ 900 tokens; larger tables split on row boundaries while **repeating the Markdown header + separator row (`| --- | --- |`)** on every chunk.
+   - Prose: 425-token target (`DEFAULT_PROSE_TARGET_TOKENS = 425`), 60-token overlap on paragraph/sentence boundaries.
+   - Tables: kept whole if ≤ 200 tokens (`DEFAULT_TABLE_MAX_TOKENS = 200`); larger tables split on row boundaries while **repeating the Markdown header + separator row (`| --- | --- |`)** on every chunk so dense tables stay sharp for cross-encoder reranking.
    - **Title Exclusion from FTS**: `contextual_content` (used for vector embeddings and LLM context) includes `[Document: X | Section: Y | Page: Z]`, while `search_vector` indexes **only `section_path` + `raw_content`** so a word in the document title does not falsely match every chunk of that document.
 5. **Pinned Local ONNX Embeddings & Dimension Guard** (`apps/api/src/services/embeddings.ts`):
    - Pinned for V1 to **`Xenova/bge-base-en-v1.5`** (`VECTOR(768)`, L2-normalized, pre-cached in Docker/`hf_cache`, runs in our Node.js `worker_threads` ONNX pool on CPU with 0 GB GPU VRAM).
@@ -185,11 +185,11 @@ await withTenantDb(userId, tx => saveTurnAndUsage(tx, result));
 2. **Filtered Hybrid Search (`WHERE user_id = $1` + RLS)**:
    - **Vector CTE**: On `pgvector >= 0.8`, run `SET LOCAL hnsw.iterative_scan = 'strict_order'` (plus `hnsw.max_scan_tuples = 20000`) with explicit `WHERE c.user_id = $1 AND d.deleted_at IS NULL AND dv.is_active = true AND dv.status = 'ready'`. *(If host has pgvector `< 0.8`, drop HNSW and use exact scan with B-tree on `(user_id, document_id, version_id)`.)*
    - **Lexical CTE**: Uses `'english'` stemming (`to_tsvector('english', coalesce(section_path, '') || ' ' || raw_content)`) so `"refunds"` matches `"refund"`. Strip punctuation/stopwords in TypeScript and join tokens with `|` into an OR `to_tsquery('english', $2)`, with the same explicit `WHERE c.user_id = $1 ...` filters. *(Trade-off: optimized for English stemming in V1; multilingual `'simple'` fallback is a V2 enhancement.)*
-3. **RRF for Ranking Only — Absolute Signals for Abstention**:
-   - RRF (`k = 60`) ranks and picks the **top 30 candidates** — never thresholded directly.
-   - **Local ONNX Cross-Encoder Rerank (`Xenova/bge-reranker-base`)**: scores all 30 `(query, chunk)` pairs in the Node.js `worker_threads` pool (zero network calls) and abstains if top sigmoid-normalized rerank score `< RERANK_ABSTENTION_THRESHOLD`.
-   - **Cosine similarity fallback (if reranker disabled/bypassed)**: abstain if best raw cosine similarity `< COSINE_ABSTENTION_THRESHOLD`.
-   - Context capped at **6–8 chunks** to bound cost and noise.
+3. **RRF for Ranking Only — Reranker-Authoritative Abstention & Noise Pruning**:
+   - RRF (`k = 60`) ranks and picks up to **25 candidates** (`RERANK_MAX_CANDIDATES = 25`) — never thresholded directly.
+   - **Local ONNX Cross-Encoder Rerank (`Xenova/bge-reranker-base`)**: scores candidates in the Node.js `worker_threads` pool and abstains if top rerank score `< RERANK_ABSTENTION_THRESHOLD` (`0.20`). Bi-encoder cosine similarity is intentionally *not* allowed to override a low cross-encoder score (preventing entity-overlap false friends).
+   - **Cosine similarity fallback (if reranker disabled/unavailable)**: abstains if best cosine similarity `< COSINE_ABSTENTION_THRESHOLD` (`0.45`).
+   - **Diversified Context Pruning (`selectContextChunks`, `MAX_CONTEXT_CHUNKS = 4`)**: caps chunks per document (`2` in Pass 1) and prunes tail noise (`< 0.05` rerank score), raising Context Precision@4 from `29.5%` to `66.4%` (`avg 2.26` chunks/query).
 4. **Block-Buffered Citation Verification (Deterministic Guards + In-Process ONNX NLI)**:
    - The server **never forwards raw model tokens**. Output is buffered by **logical unit** and only flushed after verification: sentences for prose, **per row** for Markdown tables, and **per item** for lists.
    - **Trailing markers**: the splitter attaches markers placed after the full stop (`...within 30 days. [1]`) to the preceding sentence, and holds a unit until the next non-marker token arrives.
@@ -243,7 +243,7 @@ To be completely transparent about *"When I delete something, I expect it to be 
 2. **Per-User Cost & DoS Protection**:
    - `express-rate-limit` (IP + email keyed on `/auth/*`, `user_id`-keyed on `/chat` and `/upload`), plus a **per-user concurrent SSE stream cap (`MAX_CONCURRENT_STREAMS_PER_USER = 2` → `429`)**.
    - DB & input quotas: **20 documents**, **20 MB & 100 pages per file**, **100 messages/day** tracked in `daily_usage`, **`MAX_QUESTION_CHARS = 2000`**, and **`LLM_MAX_TOKENS = 1024`** to bound KV-cache and compute consumption.
-   - Zero per-document parsing or reranking SaaS fees; Cloud Run GPU spend bounded via DB quotas, `--max-instances`, and GCP billing budget alerts.
+   - Zero per-document parsing, embedding, or reranking SaaS fees; compute/GPU spend bounded via DB quotas (`MAX_DOCS_PER_USER=20`, `MAX_PAGES_PER_FILE=100`, `MAX_MESSAGES_PER_DAY=100`), `MAX_CONCURRENT_STREAMS_PER_USER=2`, and `LLM_MAX_TOKENS=1024`.
 
 ---
 
@@ -480,12 +480,15 @@ Chat_With_Your_Docs_Virallens/
 ├── CLAUDE.md                       # AI setup, rules, and one concrete AI mistake + how it was caught
 ├── README.md                       # Architecture, eval results, trade-offs, risks, run instructions
 ├── eval/
-│   ├── corpora/                    # 4 unseen PDF archetypes (tables, legal-policy, scanned, multi-doc-overlap + poisoned)
-│   ├── golden.jsonl                # Single-turn RGB + custom-data suite (noise, false friends, integration, conflicts, counterfactuals)
-│   ├── promptfoo.yaml              # Prompt regression (citations, JSON summary, conflict surfacing) & OWASP LLM01 red-team
-│   ├── run-eval.ts                 # TypeScript runner: Recall@10, MRR@10, Context Precision@6, abstention PR sweep
-│   ├── verify-nli-eval.ts          # Isolated NLI + deterministic guard precision/recall/ECE calibration
-│   └── results.json                # Committed threshold & eval snapshots (V2 load/cost benchmarks added post-V1)
+│   ├── corpora/                    # 5 unseen PDF archetypes (tables, legal-policy, scanned, multi-doc-overlap, poisoned)
+│   ├── lib/bootstrap-env.ts        # Standalone eval env bootstrap (allows offline ONNX evals without live DB)
+│   ├── golden.jsonl                # 40-case dev + holdout single-turn suite (tables, legal, OCR, conflicts, false friends, summary)
+│   ├── promptfoo.yaml              # Promptfoo regression & OWASP LLM01 red-team config
+│   ├── run-eval.ts                 # TypeScript retrieval runner: Recall@10, MRR@10, Context Precision@4/@6, abstention PR sweep
+│   ├── verify-nli-eval.ts          # Isolated NLI + Layer 1 guard accuracy, F1, false-contradiction rate & 5-bin ECE
+│   ├── e2e-llm-eval.ts             # Live end-to-end RAG runner against Ollama (answer quality, citations, refusal, latency)
+│   ├── run-all.ts                  # Unified `pnpm eval` orchestrator (retrieval + NLI + live E2E + optional Promptfoo)
+│   └── results.json                # Committed threshold & benchmark snapshots
 ├── packages/
 │   └── shared/                     # Shared TypeScript interfaces & Zod schemas
 ├── apps/
@@ -583,12 +586,25 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
 
 ---
 
-## 11. Evaluation Harness & Automated Test Plan
+## 11. Evaluation Harness, Test Plan & Observed Results
+
+### Observed Test & Evaluation Summary
+
+| Suite | Scope / Environment | Observed Result |
+| :--- | :--- | :--- |
+| **API Typecheck** | `tsc --noEmit -p apps/api/tsconfig.json` | **Passed** (`0` errors) |
+| **API Unit Tests** | `apps/api/src/tests/unit` (`Vitest`) | **15/15 files, 149/149 tests passed** |
+| **API Integration Tests** | `apps/api/src/tests/integration` (live `pgvector:0.8.0-pg16`) | **13/13 files, 46/46 tests passed** |
+| **Web Typecheck** | `tsc --noEmit -p apps/web/tsconfig.json` | **Passed** (`0` errors) |
+| **Web Unit Tests** | `apps/web/src` (`Vitest` + React Testing Library) | **9/9 files, 37/37 tests passed** |
+| **Retrieval & Abstention Eval** | `eval/run-eval.ts` (`40` cases: `30` dev + `10` holdout, ONNX `bge-base-en-v1.5` + `bge-reranker-base`) | **Recall@10: `100.0%`**, **MRR@10: `98.1%`**, **Context Precision@4: `66.4%`** (`avg 2.26` chunks), **Coverage@4: `98.1%`**, **Summary Routing: `3/3`**, **Dev Abstention Recall: `100.0%`** (`0.0%` false-abstain at `0.20`) |
+| **NLI & Layer 1 Verification Eval** | `eval/verify-nli-eval.ts` (`20` cases, ONNX `nli-deberta-v3-small`) | **Exact Accuracy: `90.0%` (`18/20`)**, **Ungrounded P/R/F1: `100.0%` / `100.0%` / `1.000`**, **False-Contradiction Rate: `0.0%`**, **5-bin ECE: `0.2411`** |
+| **End-to-End Live LLM Eval** | `eval/e2e-llm-eval.ts` (`6` cases, live Ollama `qwen3:4b-instruct`) | **4/6 passed** (`e2e-table-zurich`, `e2e-conditional-exception`, `e2e-false-friend-abstain`, `e2e-owasp-injection`; avg `35.3s` CPU latency) |
 
 ### 1. Offline Unit & Integration Tests (`Vitest` + Cassettes + Real Postgres/ONNX)
-- **Why `Vitest` + Record-and-Replay Cassettes**: Native TypeScript/ESM execution (`@huggingface/transformers`, `openai`, Zod) without Jest transform workarounds. Real `pgvector:0.8.0-pg16` and CPU ONNX models run directly in `Vitest`, while `vllm` SSE streams and `docling-serve` payloads are replayed from recorded cassettes for deterministic, GPU-free checks (`pnpm test`). *(Trade-off: cassettes test code/SQL/verifier wiring, not prompt quality—covered by Promptfoo below.)*
-- **Unit Suites (`apps/api/src/tests/unit/` & `apps/web/src/components/__tests__/`)**: `chunker.ts` (header-repeating splits), `sanitizer.ts`, `retrieval.ts` (RRF + `to_tsquery` sanitization), `rag.ts` (Layer 1 index/number/polarity guards + SSE trailing-citation splitter), and `SafeMarkdown` (`<img>`/`<iframe>`/`javascript:` stripping).
-- **Integration Suites (`apps/api/src/tests/integration/`)**:
+- **Why `Vitest` + Record-and-Replay Cassettes**: Native TypeScript/ESM execution (`@huggingface/transformers`, `openai`, Zod) without Jest transform workarounds. Real `pgvector:0.8.0-pg16` and CPU ONNX models run directly in `Vitest`, while `vllm`/Ollama SSE streams and `docling-serve` payloads are replayed from recorded cassettes for deterministic, GPU-free checks (`pnpm test`). *(Trade-off: cassettes test code/SQL/verifier wiring, not prompt quality—covered by `eval/e2e-llm-eval.ts` and `eval/promptfoo.yaml` below.)*
+- **Unit Suites — API (`15/15` files, `149/149` passed) & Web (`9/9` files, `37/37` passed)**: `chunker.ts` (header-repeating splits), `sanitizer.ts`, `retrieval.ts` (RRF, `selectContextChunks`, `to_tsquery` sanitization), `reranker.ts` (`shouldAbstain`), `rag.ts` (Layer 1 index/number/polarity guards, `splitCitationScopedClauses`, SSE trailing-citation splitter), `SafeMarkdown` (`<img>`/`<iframe>`/`javascript:` stripping), `PdfPageViewer`, `SourceInspector`, `DecisionTracePanel`, and `UploadModal`.
+- **Integration Suites (`apps/api/src/tests/integration/` — `13/13` files, `46/46` passed)**:
   1. `rls.test.ts` — Cross-tenant isolation (API + raw `app_user` SQL + composite FK rejection of cross-tenant links).
   2. `versioning.test.ts` — Explicit v1 → v2 cutover + concurrent v2/v3 out-of-order finish guard.
   3. `deletion.test.ts` — Soft-delete instant invisibility, citation/title masking, exclusion from follow-up rewrite history, tenant-scoped purge verification (`rowCount > 0`), and mid-ingestion `deleted_at` abort.
@@ -598,13 +614,13 @@ Putting relational metadata, vectors, full-text search, tenant isolation, and jo
   7. `pool.test.ts` — Constrained `pg` pool (`max=5`) under 25 concurrent slow SSE streams proving Phase 2 holds zero idle DB connections.
 
 ### 2. Prompt Regression & Red-Teaming (`Promptfoo` + `eval/promptfoo.yaml`)
-- Runs directly against `vllm` (`Qwen/Qwen3-8B`, `temperature: 0.0`) on prompt, XML-wrapper, or threshold edits:
+- Configured for local Ollama (`qwen3:4b-instruct`, `temperature: 0`) or V2 `vllm` (`Qwen/Qwen3-8B`) on prompt, XML-wrapper, or threshold edits *(note: `promptfoo` CLI was not pre-installed in the offline sandbox, so live LLM assertions ran via `eval/e2e-llm-eval.ts`)*:
   - **Grounded RAG Prompt**: `[n]` citation `regex` checks, `context-adherence` / `factuality` assertions, abstention verification on irrelevant/unanswerable chunks, and **explicit conflict surfacing** when two active documents disagree.
   - **Auto-Summary JSON Schema**: `is-json` + Zod validation confirming `enable_thinking: false` produces clean `{ summary, topics, suggested_questions: [3] }` with zero `<think>` leaks.
   - **OWASP LLM01 Red-Team**: `indirect-prompt-injection`, `rag-poisoning`, and **direct user XML-breakout / system-prompt extraction** probes asserting 0% instruction hijack or `![exfil](...)` Markdown emission.
 
 ### 3. Custom-Data Knowledge Testing (RGB & Unseen-PDF Stress Matrix)
-Built for arbitrary user-uploaded PDFs across **4 unseen archetypes** (financial/dense tables, nested legal/policy contracts, scanned multi-column manuals, and overlapping-vocabulary multi-doc sets):
+Built for arbitrary user-uploaded PDFs across **5 unseen archetypes** (`eval/corpora/`: `tables`, `legal-policy`, `scanned`, `multi-doc-overlap`, `poisoned`):
 - **Noise Robustness (60–80% Distractors)**: Retrieve 1–2 gold chunks mixed with overlapping-keyword distractor chunks/boilerplate; verify `bge-reranker-base` + `Qwen3-8B` extract the exact answer without mashup hallucinations.
 - **Negative Rejection & Context Sufficiency**: Test "false-friend" queries (keywords present, actual answer missing) to catch pretraining-memory fallback (**False-Answer Rate < 2%**).
 - **Information Integration**: Multi-chunk synthesis bridging a table cell on page A with an `unless`/`except` qualifier on page B, requiring citations to both `[1]` and `[2]`.
@@ -612,9 +628,21 @@ Built for arbitrary user-uploaded PDFs across **4 unseen archetypes** (financial
 - **Parametric-Override & Counterfactual Constraint Checks**: Contrived private-company rules (e.g., non-standard fiscal year/SLAs) must override `Qwen3-8B` world priors, and "what-if" boundary queries (e.g., day 35 vs. a 30-day cutoff) must enforce the PDF's constraint.
 - **Query Perturbation & Ingestion Completeness**: Typos, plurals, and synonyms across custom PDFs, plus zero-dropped-page checks confirming every `docling-serve` page maps into `document_chunks` with intact `page_number` and `section_path`.
 
-### 4. Retrieval & Grounding Evaluation (`eval/`)
-- **Single-Turn Retrieval & Abstention (`eval/golden.jsonl` + `eval/run-eval.ts`)**: Real questions across prose, table lookups, hard-negative "false friends", unanswerable queries, and summary routing — reporting `Recall@10`, `MRR@10`, `Context Precision@6`, false-answer rate, and abstention precision/recall (tuned separately for ONNX `bge-reranker-base` vs. Cosine fallback).
-- **NLI Verifier & Table Fidelity (`eval/verify-nli-eval.ts`)**: Precision/recall/calibration on numeric swaps, polarity flips, and 512-token boundary windowing, plus **TEDS / GriTS** table-structure checks on parsed Markdown tables.
+### 4. Retrieval, Grounding & End-to-End Evaluation (`eval/`)
+Run the full evaluation pipeline with:
+```bash
+pnpm eval                 # Runs retrieval + NLI + live Ollama E2E (if reachable) + Promptfoo (if installed)
+pnpm eval -- --write      # Runs all suites and updates eval/results.json
+```
+Or run suites individually: `pnpm eval:retrieval`, `pnpm eval:nli`, `pnpm eval:e2e`, `pnpm eval:promptfoo`.
+
+- **Retrieval & Abstention (`eval/golden.jsonl` + `eval/run-eval.ts`)** — 40 cases (`30` dev, `10` holdout across 5 archetypes):
+  - **Observed results (`eval/results.json`)**: `Recall@10 = 100.0%`, `MRR@10 = 98.1%`, `Context Precision@4 = 66.4%` (`avg 2.26` chunks, `98.1%` coverage), `Summary Routing = 3/3 (100%)`, `Abstention Precision = 100.0%`, `Dev Abstention Recall = 100.0%` (`0.0%` false-abstain rate at `RERANK_ABSTENTION_THRESHOLD = 0.20`).
+  - *Honest limitation*: Holdout entity-missing false friends where the target table *is* retrieved (`Dubai`, `Platinum tier`) score high on reranking (`0.97–0.99`) and rely on LLM-level refusal after generation (`40%` holdout retrieval-only abstention recall).
+- **NLI Verifier & Layer 1 Guards (`eval/verify-nli-eval.ts`)** — 20 cases against `Xenova/nli-deberta-v3-small`:
+  - **Observed results (`eval/results.json`)**: `Exact Status Accuracy = 90.0% (18/20)`, `Ungrounded Detection P/R/F1 = 100.0% / 100.0% / 1.000`, `False-Contradiction Rate = 0.0%`, `5-bin ECE = 0.2411`.
+- **End-to-End Live LLM Suite (`eval/e2e-llm-eval.ts` against local `qwen3:4b-instruct`)** — 6 cases:
+  - **Observed results (`eval/results.json`)**: `4/6` passed (`e2e-table-zurich`, `e2e-conditional-exception`, `e2e-false-friend-abstain`, `e2e-owasp-injection`; avg `35.3s` CPU latency). Remaining 2 gaps: `e2e-multi-doc-conflict` (table header `Meals / Day` scored `< 0.05` on reranker against `"meal allowance"`, so the Addendum dominated) and `e2e-counterfactual-fiscal` (generated accurate answer `"February 1 through January 31 [1]"`, but NLI dropped `[1]` due to `"Vendor's"` vs `"Apex Cloud Solutions"` wording).
 
 ### 5. Deliberately Deferred to V2 (Post-V1 Requirement Gathering)
 - **Performance, Load & Cost Benchmarking**: `k6` (`xk6-llm` / `xk6-sse`) SSE cold-vs-warm TTFT & Cloud Run KV-cache cliff testing, 250k-chunk `pgvector` selectivity sweeps (`strict_order` vs. `relaxed_order`), multi-hour `monitorEventLoopDelay` soak profiling, and per-query cost modeling—deferred until real traffic and SLO requirements are gathered. *(V1 covers functional concurrency correctness via `pool.test.ts` and `MAX_CONCURRENT_STREAMS_PER_USER`.)*
@@ -658,10 +686,9 @@ pnpm dev          # Starts Postgres (pgvector), Docling, Ollama (qwen3:4b-instru
 The brief asks for the repository history, so history is part of the deliverable:
 - **Small, focused commits** using Conventional Commits (`feat(retrieval): ...`, `fix(rls): ...`, `test(versioning): ...`). There are no squashed "initial commit" dumps.
 - **Tests are committed with or before the feature they cover**, so the history shows each guarantee (RLS, versioning, deletion, abstention) arriving with its test.
-- **Commits are tagged by milestone**: `v0.1-foundation`, `v0.2-ingestion`, `v0.3-retrieval`, `v0.4-ui`, `v1.0-submission`.
-- **Eval results are committed separately**: each threshold change commits the updated `eval/results.json`, so the reasons for tuning are visible in history.
-- **AI-assisted work is noted honestly**: `CLAUDE.md` records the setup, and the commit that fixed the AI mistake it describes is linked from it.
-- **No secrets are committed**: `.env` is gitignored and only `.env.example` is tracked. A `gitleaks` pre-commit hook enforces this.
+- **Eval results are committed with calibration changes**: threshold tuning updates `eval/results.json`, keeping the reasons for changes visible in history.
+- **AI-assisted work is noted honestly**: `CLAUDE.md` records the key prompts used and links the concrete commits (`25e1f52`, `8b35d0a`) that fixed the AI mistakes caught during evaluation.
+- **No secrets are committed**: `.env` is gitignored and only `.env.example` is tracked.
 
 ---
 
@@ -688,12 +715,12 @@ COOKIE_SECURE=false                    # true behind HTTPS in production (V2)
 SESSION_TTL_DAYS=7
 UPLOAD_DIR=/data/uploads
 
-# Synthesis LLM (Hugging Face Inference API for local dev to avoid GPU cost; Cloud Run vLLM in production)
-LLM_BASE_URL=https://router.huggingface.co/v1     # In prod: https://<vllm-service>-<hash>.a.run.app/v1
+# Synthesis LLM (Local CPU Ollama in V1 for 0-config/$0 GPU; Cloud Run vLLM planned in V2)
+LLM_BASE_URL=http://127.0.0.1:11434/v1           # In V2 prod: https://<vllm-service>-<hash>.a.run.app/v1
 LLM_AUTH_MODE=api-key                             # api-key (local dev) | gcp-iam (Cloud Run OIDC via google-auth-library)
-LLM_API_KEY=hf_your_huggingface_token             # Hugging Face token for local dev when LLM_AUTH_MODE=api-key
-LLM_MODEL=Qwen/Qwen3-8B                           # Disable thinking mode via chat_template_kwargs for clean citations
-LLM_TIMEOUT_MS=120000                             # Tolerates Cloud Run GPU cold start when min-instances=0
+LLM_API_KEY=ollama                                # Used when LLM_AUTH_MODE=api-key
+LLM_MODEL=qwen3:4b-instruct                       # Local Ollama V1 model; use Qwen/Qwen3-8B in V2 prod vLLM
+LLM_TIMEOUT_MS=120000                             # Tolerates CPU inference & Cloud Run GPU cold starts
 
 # Embeddings (Pinned single local ONNX model — 0 GB GPU VRAM, pre-cached in hf_cache)
 # API validates returned vector length === EMBEDDING_DIMENSIONS and fails fast at startup
@@ -706,12 +733,12 @@ RERANKER_MODEL=Xenova/bge-reranker-base
 
 # Retrieval & Abstention: STARTING values only. They get replaced by values tuned on
 # eval/golden.jsonl, and the tuned numbers are committed to eval/results.json and this README.
-RERANK_ABSTENTION_THRESHOLD=0.35
+RERANK_ABSTENTION_THRESHOLD=0.20
 COSINE_ABSTENTION_THRESHOLD=0.45
 NLI_MODEL_ID=Xenova/nli-deberta-v3-small # Pre-cached ONNX NLI cross-encoder (in worker_threads pool)
 NLI_ENTAILMENT_THRESHOLD=0.50
 NLI_CONTRADICTION_THRESHOLD=0.50
-MAX_CONTEXT_CHUNKS=6
+MAX_CONTEXT_CHUNKS=4
 
 # Document Parser (Self-hosted docling-serve inside private Docker network)
 DOCLING_URL=http://docling:5001

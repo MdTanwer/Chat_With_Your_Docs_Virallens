@@ -808,5 +808,38 @@ describe('prompts/rag & services/rag unit tests', () => {
       expect(inventedNumber.unverified).toBe(true);
       expect(inventedNumber.reason).toContain('[12]');
     });
+
+    it('splits prose-separated multi-citation clauses into atomic claims verified against their own chunks', async () => {
+      const handbook = makeChunk({
+        id: 'h1',
+        documentId: 'doc-h',
+        documentTitle: 'Employee Handbook',
+        rawContent: 'Austin meal per diem is $60 USD per day.',
+      });
+      const addendum = makeChunk({
+        id: 'a1',
+        documentId: 'doc-a',
+        documentTitle: '2026 Addendum',
+        rawContent: 'Austin Meal Per Diem: Listed at $72 USD per day.',
+      });
+
+      mockRunNli
+        .mockResolvedValueOnce([
+          { entailment: 0.96, contradiction: 0.01, neutral: 0.03 },
+        ])
+        .mockResolvedValueOnce([
+          { entailment: 0.95, contradiction: 0.02, neutral: 0.03 },
+        ]);
+
+      const res = await verifyLogicalUnit(
+        'The Employee Handbook lists Austin meals at $60 USD per day [1], whereas the 2026 Addendum lists $72 USD per day [2].',
+        [handbook, addendum]
+      );
+      expect(res.unverified).toBe(false);
+      expect(res.contradictsSource).toBe(false);
+      expect(res.verificationStatus).toBe('verified');
+      expect(res.citedIndices).toEqual([1, 2]);
+      expect(mockRunNli).toHaveBeenCalledTimes(2);
+    });
   });
 });

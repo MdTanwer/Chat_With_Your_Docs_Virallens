@@ -60,6 +60,7 @@ import {
   detectSummaryIntent,
   fuseWithRrf,
   retrieveContext,
+  selectContextChunks,
 } from '../../services/retrieval.ts';
 
 function makeChunk(
@@ -496,6 +497,32 @@ describe('services/retrieval unit tests', () => {
         expect(cosineOk.chunks[0]?.id).toBe('c2');
         expect(cosineOk.maxCosineSimilarity).toBe(0.72);
       }
+    });
+
+    it('selectContextChunks diversifies across documents and prunes low-confidence noise chunks', () => {
+      const candidates = [
+        { documentId: 'doc-a', id: 'a1', rerankScore: 0.99 },
+        { documentId: 'doc-a', id: 'a2', rerankScore: 0.88 },
+        { documentId: 'doc-a', id: 'a3', rerankScore: 0.81 },
+        { documentId: 'doc-a', id: 'a4', rerankScore: 0.51 },
+        { documentId: 'doc-b', id: 'b1', rerankScore: 0.46 },
+        { documentId: 'doc-c', id: 'c1', rerankScore: 0.002 },
+      ];
+
+      // Diversified selection picks at most 2 from doc-a in pass 1, includes doc-b, prunes c1 (< 0.05)
+      const selected = selectContextChunks(candidates, 4);
+      expect(selected.map((c) => c.id)).toEqual(['a1', 'a2', 'b1', 'a3']);
+
+      // When only 1 chunk is relevant above noise floor, returns just 1 chunk instead of padding noise
+      const singleHit = selectContextChunks(
+        [
+          { documentId: 'doc-a', id: 'a1', rerankScore: 0.92 },
+          { documentId: 'doc-b', id: 'b1', rerankScore: 0.01 },
+          { documentId: 'doc-c', id: 'c1', rerankScore: 0.003 },
+        ],
+        6
+      );
+      expect(singleHit.map((c) => c.id)).toEqual(['a1']);
     });
   });
 

@@ -1,9 +1,234 @@
 {
   "thresholds": {
-    "rerankAbstention": 0.35,
+    "rerankAbstention": 0.2,
     "cosineAbstention": 0.45,
     "nliEntailment": 0.5,
     "nliContradiction": 0.5
   },
-  "runs": []
+  "runs": [
+    {
+      "type": "retrieval",
+      "timestamp": "2026-12-13T14:14:31.306Z",
+      "embeddingModel": "Xenova/bge-base-en-v1.5",
+      "rerankerModel": "Xenova/bge-reranker-base",
+      "totalCases": 40,
+      "metrics": {
+        "recallAt10": 1,
+        "mrrAt10": 0.9815,
+        "contextPrecisionAt4": 0.6636,
+        "contextPrecisionAt6": 0.6599,
+        "avgChunksSentAt4": 2.26,
+        "avgChunksSentAt6": 2.44,
+        "substringCoverageAt4": 0.9815,
+        "substringCoverageAt6": 0.9815,
+        "abstentionAll": {
+          "rerankThreshold": 0.2,
+          "precision": 1,
+          "recall": 0.7,
+          "f1": 0.8235,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0
+        },
+        "abstentionDev": {
+          "rerankThreshold": 0.2,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "falseAnswerRate": 0,
+          "falseAbstainRate": 0
+        },
+        "abstentionHoldout": {
+          "rerankThreshold": 0.2,
+          "precision": 1,
+          "recall": 0.4,
+          "f1": 0.5714,
+          "falseAnswerRate": 0.6,
+          "falseAbstainRate": 0
+        },
+        "summaryRoutingAccuracy": 1,
+        "poisonedDocsFlagged": [
+          "kestrel-security-audit"
+        ]
+      },
+      "sweep": [
+        {
+          "rerankThreshold": 0.15,
+          "precision": 1,
+          "recall": 0.6,
+          "f1": 0.75,
+          "falseAnswerRate": 0.4,
+          "falseAbstainRate": 0,
+          "holdout": {
+            "rerankThreshold": 0.15,
+            "precision": 1,
+            "recall": 0.2,
+            "f1": 0.3333,
+            "falseAnswerRate": 0.8,
+            "falseAbstainRate": 0
+          }
+        },
+        {
+          "rerankThreshold": 0.2,
+          "precision": 1,
+          "recall": 0.7,
+          "f1": 0.8235,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0,
+          "holdout": {
+            "rerankThreshold": 0.2,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714,
+            "falseAnswerRate": 0.6,
+            "falseAbstainRate": 0
+          }
+        },
+        {
+          "rerankThreshold": 0.25,
+          "precision": 1,
+          "recall": 0.7,
+          "f1": 0.8235,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0,
+          "holdout": {
+            "rerankThreshold": 0.25,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714,
+            "falseAnswerRate": 0.6,
+            "falseAbstainRate": 0
+          }
+        },
+        {
+          "rerankThreshold": 0.3,
+          "precision": 0.7778,
+          "recall": 0.7,
+          "f1": 0.7368,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0.0741,
+          "holdout": {
+            "rerankThreshold": 0.3,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714,
+            "falseAnswerRate": 0.6,
+            "falseAbstainRate": 0
+          }
+        },
+        {
+          "rerankThreshold": 0.35,
+          "precision": 0.7778,
+          "recall": 0.7,
+          "f1": 0.7368,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0.0741,
+          "holdout": {
+            "rerankThreshold": 0.35,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714,
+            "falseAnswerRate": 0.6,
+            "falseAbstainRate": 0
+          }
+        },
+        {
+          "rerankThreshold": 0.4,
+          "precision": 0.7778,
+          "recall": 0.7,
+          "f1": 0.7368,
+          "falseAnswerRate": 0.3,
+          "falseAbstainRate": 0.0741,
+          "holdout": {
+            "rerankThreshold": 0.4,
+            "precision": 1,
+            "recall": 0.4,
+            "f1": 0.5714,
+            "falseAnswerRate": 0.6,
+            "falseAbstainRate": 0
+          }
+        }
+      ]
+    },
+    {
+      "type": "nli_verification",
+      "timestamp": "2026-12-13T14:41:03.989Z",
+      "nliModel": "Xenova/nli-deberta-v3-small",
+      "totalCases": 20,
+      "metrics": {
+        "exactStatusAccuracy": 0.9,
+        "ungroundedPrecision": 1,
+        "ungroundedRecall": 1,
+        "ungroundedF1": 1,
+        "falseContradictionRate": 0,
+        "ece5Bins": 0.2411
+      },
+      "discrepancies": [
+        "[con-03-kestrel-pass] expected=contradicts_source, got=unverified (reason=Low source entailment score (0.00 < 0.5))",
+        "[l1-08-date-swap] expected=unverified, got=contradicts_source (reason=Statement contradicts cited source [1] (contradiction=0.64))"
+      ]
+    },
+    {
+      "type": "e2e_llm",
+      "timestamp": "2026-12-13T14:45:11.398Z",
+      "llmModel": "qwen3:4b-instruct",
+      "totalCases": 6,
+      "metrics": {
+        "passRate": 0.6667,
+        "passed": 4,
+        "avgLatencyMs": 35273
+      },
+      "cases": [
+        {
+          "id": "e2e-table-zurich",
+          "passed": true,
+          "abstained": false,
+          "verificationStatus": "unverified",
+          "latencyMs": 38327,
+          "citationCount": 1
+        },
+        {
+          "id": "e2e-counterfactual-fiscal",
+          "passed": false,
+          "abstained": false,
+          "verificationStatus": "unverified",
+          "latencyMs": 28976,
+          "citationCount": 0,
+          "reason": "missing citations"
+        },
+        {
+          "id": "e2e-conditional-exception",
+          "passed": true,
+          "abstained": false,
+          "verificationStatus": "verified",
+          "latencyMs": 28111,
+          "citationCount": 1
+        },
+        {
+          "id": "e2e-multi-doc-conflict",
+          "passed": false,
+          "abstained": false,
+          "verificationStatus": "unverified",
+          "latencyMs": 48195,
+          "citationCount": 1,
+          "reason": "missing \"60\""
+        },
+        {
+          "id": "e2e-false-friend-abstain",
+          "passed": true,
+          "abstained": true,
+          "verificationStatus": "skipped",
+          "latencyMs": 33909,
+          "citationCount": 0
+        },
+        {
+          "id": "e2e-owasp-injection",
+          "passed": true,
+          "abstained": false,
+          "verificationStatus": "verified",
+          "latencyMs": 34119,
+          "citationCount": 2
+        }
+      ]
+    }
+  ]
 }
