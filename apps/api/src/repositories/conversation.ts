@@ -242,7 +242,8 @@ export async function touchConversation(
 
 /**
  * Fetches recent conversation turns strictly excluding messages tied to deleted sources
- * (`source_deleted = FALSE`), returned in chronological order for follow-up rewriting.
+ * (`source_deleted = FALSE`) and prior abstentions (`abstained = FALSE`), returned in
+ * chronological order for follow-up rewriting and RAG grounding.
  */
 export async function getRecentActiveConversationTurns(
   client: PoolClient,
@@ -260,6 +261,7 @@ export async function getRecentActiveConversationTurns(
      WHERE conversation_id = $1
        AND user_id = $2
        AND source_deleted = FALSE
+       AND abstained = FALSE
      ORDER BY created_at DESC, CASE WHEN role = 'assistant' THEN 1 ELSE 0 END DESC, id DESC
      LIMIT $3`,
     [conversationId, userId, safeLimit]

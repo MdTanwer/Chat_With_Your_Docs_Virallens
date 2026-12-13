@@ -28,11 +28,17 @@ const CITATION_REGEX = /\[(\d+)\]/g;
 const MALFORMED_CITATION_REGEX =
   /\[(?:sources?\s*#?\s*\d+(?:\s*[,&-]\s*\d+)*|\d+(?:\s*,\s*\d+)+|\d+\s*-\s*\d+)\]/gi;
 const FULL_ABSTENTION_REGEX =
-  /^I\s+(?:do\s+not|don't)\s+have\s+enough\s+(?:information|evidence)[^.!?\n]*[.!?]?$/i;
+  /^(?:I\s+(?:do\s+not|don't)\s+have\s+enough\s+(?:information|evidence)[^.!?\n]*|I\s+(?:could\s+not|couldn't)\s+find\s+any\s+(?:mention|information|evidence|discussion|reference|details)\s+(?:of|about|for|on)\s+(?:[^.!?\n]|\.(?!\s))+?\s+in\s+(?:your|the)\s+(?:uploaded\s+)?(?:documents?|files?|sources?))[.!?]?$/i;
 const ABBREVIATION_END_REGEX =
   /(?:^|[\s(])(?:dr|mr|mrs|ms|prof|inc|ltd|vs|no|fig|e\.g|i\.e|e|i)$/i;
 const MAX_FLAGGED_CLAIMS = 5;
 const MAX_FLAGGED_EXCERPT_CHARS = 180;
+const MISSING_CITATION_REASON =
+  'Missing inline citation for factual or numeric claim';
+const CONDITIONAL_EXCEPTION_REGEX =
+  /\b(?:unless|except(?:\s+(?:when|if|for|on|in))?|provided\s+that|exempt(?:\s+from)?)\b/i;
+const EXCEPTION_CUE_REGEX =
+  /\b(?:exception|exceptions|exempt|unless|except|allow(?:s|ed)?|permissible|permitted|waiv(?:e|ed)|because|due\s+to|since)\b/i;
 
 const MULTIPLIER_MAP: Record<string, number> = {
   k: 1_000,
@@ -674,7 +680,15 @@ export function selectBestEvidenceWindow(
   let order = 0;
 
   for (const chunk of citedChunks) {
-    const spans = extractCandidateSpans(chunk.rawContent);
+    const headerParts: string[] = [];
+    if (chunk.documentTitle?.trim()) {
+      headerParts.push(`Document: ${chunk.documentTitle.trim()}`);
+    }
+    if (chunk.sectionPath?.trim()) {
+      headerParts.push(`Section: ${chunk.sectionPath.trim()}`);
+    }
+    const headerSpan = headerParts.length > 0 ? [headerParts.join(' | ')] : [];
+    const spans = [...headerSpan, ...extractCandidateSpans(chunk.rawContent)];
     for (const span of spans) {
       const spanWords = tokenizeContentWords(span);
       const spanNums = extractNormalizedNumbers(span);
@@ -711,6 +725,170 @@ export function selectBestEvidenceWindow(
     combined = next.slice(0, maxChars);
   }
   return combined;
+}
+
+function extractExplanationSubClauses(hypothesis: string): string[] {
+  const candidates = new Set<string>();
+  const splitParts = hypothesis.split(
+    /(?:,\s*(?:as|because|since|given\s+that|when)\s+|\s+(?:because|since)\s+)/i
+  );
+  for (const part of splitParts.slice(1)) {
+    const trimmed = part.trim();
+    if (trimmed.length >= 12) {
+      candidates.add(trimmed);
+    }
+  }
+
+  const predicatePatterns = [
+    /\b(?:allow(?:s|ed)?\s+(?:an?\s+)?exceptions?|exempt(?:s|ed)?\s+from|exceptions?\s+(?:for|when|if|apply))\b[\s\S]*/i,
+    /\b(?:because|due\s+to)\s+[^,;]+/i,
+  ];
+  for (const pattern of predicatePatterns) {
+    const match = hypothesis.match(pattern);
+    if (match?.[0] && match[0].trim().length >= 12) {
+      candidates.add(match[0].trim());
+    }
+  }
+
+  const strippedLead = hypothesis.replace(/^(?:yes|no)\s*,\s*/i, '').trim();
+  if (strippedLead && strippedLead !== hypothesis && strippedLead.length >= 12) {
+    candidates.add(strippedLead);
+  }
+
+  return [...candidates];
+}
+
+function tokenizeAlphaWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(CITATION_REGEX, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
+}
+
+/**
+ * Resolves neutral NLI scores on scenario-application sentences (e.g., "No, you cannot fly
+ * business class on a 6-hour domestic flight..., because business-class is prohibited except > 8h")
+ * by verifying the policy-grounding sub-clause when the sentence introduces question-specific terms.
+ */
+async function resolveScenarioNeutralWithPolicyClause(
+  fittedPremise: string,
+  hypothesis: string,
+  chunkFacts: NumericFact[],
+  questionWords: Set<string>,
+  questionFacts: NumericFact[]
+): Promise<{ entailment: number; contradiction: number } | null> {
+  if (questionWords.size === 0 && questionFacts.length === 0) return null;
+
+  const premiseWords = new Set(tokenizeAlphaWords(fittedPremise));
+  const hypoWords = tokenizeAlphaWords(hypothesis);
+  const hasQuestionSpecificTerm =
+    hypoWords.some((w) => questionWords.has(w) && !premiseWords.has(w)) ||
+    extractNumericFacts(hypothesis).some(
+      (f) =>
+        !numericFactMatchesSource(f, chunkFacts) &&
+        numericFactMatchesSource(f, questionFacts)
+    );
+  if (!hasQuestionSpecificTerm) return null;
+
+  const clauses = hypothesis
+    .split(/(?:,\s*(?:because|as|since|and|whereas|while)\s+|\s+(?:because|since)\s+)/i)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 16 && c !== hypothesis);
+
+  const groundingClauses = clauses.filter((clause) => {
+    const clauseFacts = extractNumericFacts(clause);
+    if (clauseFacts.some((f) => !numericFactMatchesSource(f, chunkFacts))) {
+      return false;
+    }
+    const cWords = tokenizeAlphaWords(clause);
+    let overlap = 0;
+    for (const w of cWords) {
+      if (premiseWords.has(w)) overlap += 1;
+    }
+    return overlap >= 2;
+  });
+
+  if (groundingClauses.length === 0) return null;
+
+  try {
+    const subScores = await runNli(
+      groundingClauses.map((clause) => ({ premise: fittedPremise, hypothesis: clause }))
+    );
+    const passing = subScores.find(
+      (s) =>
+        s &&
+        Number.isFinite(s.entailment) &&
+        Number.isFinite(s.contradiction) &&
+        s.entailment >= env.NLI_ENTAILMENT_THRESHOLD &&
+        s.contradiction < env.NLI_CONTRADICTION_THRESHOLD
+    );
+    if (!passing) return null;
+    return {
+      entailment: passing.entailment,
+      contradiction: passing.contradiction,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves false-positive NLI contradictions on conditional-exception rules ("unless"/"except")
+ * when the premise states an exception tail and the hypothesis's explanatory clause is entailed.
+ */
+async function resolveConditionalExceptionContradiction(
+  fittedPremise: string,
+  hypothesis: string
+): Promise<{ entailment: number; contradiction: number } | null> {
+  const excMatch = fittedPremise.match(CONDITIONAL_EXCEPTION_REGEX);
+  if (!excMatch || excMatch.index === undefined) return null;
+  if (!EXCEPTION_CUE_REGEX.test(hypothesis)) return null;
+
+  const afterMarker = fittedPremise.slice(excMatch.index);
+  const sentenceEnd = afterMarker.search(/[.!?](?:\s|$)/);
+  const exceptionTail =
+    sentenceEnd === -1 ? afterMarker : afterMarker.slice(0, sentenceEnd + 1);
+
+  const tailWords = new Set(tokenizeContentWords(exceptionTail));
+  const hypoWords = tokenizeContentWords(hypothesis);
+  let overlap = 0;
+  for (const w of hypoWords) {
+    if (tailWords.has(w)) overlap += 1;
+  }
+  if (overlap < 2) return null;
+
+  const subClauses = extractExplanationSubClauses(hypothesis).filter((clause) => {
+    const cWords = tokenizeContentWords(clause);
+    let cOverlap = 0;
+    for (const w of cWords) {
+      if (tailWords.has(w)) cOverlap += 1;
+    }
+    return cOverlap >= 2;
+  });
+  if (subClauses.length === 0) return null;
+
+  try {
+    const subScores = await runNli(
+      subClauses.map((clause) => ({ premise: fittedPremise, hypothesis: clause }))
+    );
+    const passing = subScores.find(
+      (s) =>
+        s &&
+        Number.isFinite(s.entailment) &&
+        Number.isFinite(s.contradiction) &&
+        s.entailment >= env.NLI_ENTAILMENT_THRESHOLD &&
+        s.contradiction < env.NLI_CONTRADICTION_THRESHOLD
+    );
+    if (!passing) return null;
+    return {
+      entailment: passing.entailment,
+      contradiction: passing.contradiction,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function cleanHypothesis(unitText: string): string {
@@ -750,6 +928,7 @@ export async function verifyLogicalUnit(
     skipNli?: boolean;
     isTableHeader?: boolean;
     inCodeBlock?: boolean;
+    question?: string;
   } = {}
 ): Promise<UnitVerificationResult> {
   const { sanitizedText, validIndices, invalidIndices, malformedCitations } =
@@ -795,8 +974,7 @@ export async function verifyLogicalUnit(
       citedIndices: [],
       unverified: true,
       contradictsSource: false,
-      reason:
-        layer1Reasons[0] ?? 'Missing inline citation for factual or numeric claim',
+      reason: layer1Reasons[0] ?? MISSING_CITATION_REASON,
       verificationStatus: 'unverified',
     };
   }
@@ -846,19 +1024,34 @@ export async function verifyLogicalUnit(
     };
   }
 
+  const questionFacts = options.question
+    ? extractNumericFacts(options.question)
+    : [];
+  const questionWords = options.question
+    ? new Set(tokenizeAlphaWords(options.question))
+    : new Set<string>();
+
   // Per-citation evidence windowing & numeric verification
   const preparedCitations = await Promise.all(
     citedPairs.map(async ({ idx, chunk }) => {
       const rawWindow = selectBestEvidenceWindow(hypothesis, [chunk]);
       const fittedPremise = await fitPremiseWithFallback(rawWindow, hypothesis);
       const chunkFacts = extractNumericFacts(chunk.rawContent);
-      const missingFact = unitFacts.find(
+      const missingFacts = unitFacts.filter(
         (f) => !numericFactMatchesSource(f, chunkFacts)
       );
+      const ungroundedMissingFact = missingFacts.find(
+        (f) => !numericFactMatchesSource(f, questionFacts)
+      );
+      const questionEchoMissingFact = ungroundedMissingFact
+        ? undefined
+        : missingFacts[0];
       return {
         idx,
         fittedPremise,
-        missingFact,
+        chunkFacts,
+        missingFact: ungroundedMissingFact,
+        questionEchoMissingFact,
       };
     })
   );
@@ -927,6 +1120,39 @@ export async function verifyLogicalUnit(
     }
   });
 
+  // Disambiguate conditional-exception ("unless"/"except") answers where small NLI models
+  // flag "will not be X because Y" as contradicting "automatically X unless Y",
+  // and verify policy-grounding sub-clauses when scenario sentences score neutral.
+  for (const target of nliTargets) {
+    const scores = scoreByIdx.get(target.idx);
+    if (!scores) continue;
+    if (scores.contradiction >= env.NLI_CONTRADICTION_THRESHOLD) {
+      const resolved = await resolveConditionalExceptionContradiction(
+        target.fittedPremise,
+        hypothesis
+      );
+      if (resolved) {
+        scoreByIdx.set(target.idx, resolved);
+      }
+      continue;
+    }
+    if (
+      scores.entailment < env.NLI_ENTAILMENT_THRESHOLD &&
+      options.question
+    ) {
+      const resolvedScenario = await resolveScenarioNeutralWithPolicyClause(
+        target.fittedPremise,
+        hypothesis,
+        target.chunkFacts,
+        questionWords,
+        questionFacts
+      );
+      if (resolvedScenario) {
+        scoreByIdx.set(target.idx, resolvedScenario);
+      }
+    }
+  }
+
   const citationVerifications: CitationVerification[] = [];
   const supportedIndices: number[] = [];
   let contradictionReason: string | null = null;
@@ -943,14 +1169,17 @@ export async function verifyLogicalUnit(
       contradictionReason = `Statement contradicts cited source [${entry.idx}] (contradiction=${scores.contradiction.toFixed(2)})`;
     }
 
-    if (entry.missingFact && !numericMismatchReason) {
-      numericMismatchReason = `Numeric value or unit [${formatNumericFactLabel(entry.missingFact)}] not found in cited source [${entry.idx}]`;
+    const entails =
+      !contradicts && scores.entailment >= env.NLI_ENTAILMENT_THRESHOLD;
+    const effectiveMissingFact =
+      entry.missingFact ??
+      (entails ? undefined : entry.questionEchoMissingFact);
+
+    if (effectiveMissingFact && !numericMismatchReason) {
+      numericMismatchReason = `Numeric value or unit [${formatNumericFactLabel(effectiveMissingFact)}] not found in cited source [${entry.idx}]`;
     }
 
-    const supported =
-      !contradicts &&
-      scores.entailment >= env.NLI_ENTAILMENT_THRESHOLD &&
-      !entry.missingFact;
+    const supported = entails && !effectiveMissingFact;
 
     citationVerifications.push({
       index: entry.idx,
@@ -1062,15 +1291,14 @@ export async function streamVerifiedRagAnswer(params: {
 
   const splitter = new BlockBuffer();
   let fullContent = '';
-  const citedSet = new Set<number>();
-  let anyUnverified = false;
-  let anyContradiction = false;
-  let nliUnavailable = false;
-  let contradictionReason: string | null = null;
-  let firstUnverifiedReason: string | null = null;
-  const flaggedClaims: FlaggedClaimDetail[] = [];
   let pendingTableHeader = false;
   let tableHeaderConsumed = false;
+  let currentParagraphId = 0;
+  const processedUnits: Array<{
+    block: EmittedBlock;
+    result: UnitVerificationResult;
+    paragraphId: number;
+  }> = [];
 
   const processBlock = async (block: EmittedBlock) => {
     const trimmed = block.text.trim();
@@ -1094,13 +1322,115 @@ export async function streamVerifiedRagAnswer(params: {
       tableHeaderConsumed = false;
     }
 
+    const isProseUnit =
+      !block.inCodeBlock &&
+      trimmed.length > 0 &&
+      !TABLE_ROW_REGEX.test(trimmed) &&
+      !TABLE_SEPARATOR_REGEX.test(trimmed) &&
+      !HEADING_REGEX.test(trimmed) &&
+      !LIST_ITEM_REGEX.test(block.text) &&
+      !FENCE_REGEX.test(trimmed);
+
+    if (!isProseUnit) {
+      currentParagraphId += 1;
+    }
+    const unitParagraphId = currentParagraphId;
+    if (!isProseUnit) {
+      currentParagraphId += 1;
+    }
+
     const verified = await verifyLogicalUnit(block.text, params.chunks, {
       skipNli: params.skipNli,
       isTableHeader,
       inCodeBlock: block.inCodeBlock,
+      question: params.question,
     });
 
     fullContent += verified.text;
+    processedUnits.push({ block, result: verified, paragraphId: unitParagraphId });
+    await params.onUnit?.(verified);
+  };
+
+  for await (const delta of streamCompletion(messages, {
+    signal: params.signal,
+  })) {
+    const blocks = splitter.pushBlocks(delta);
+    for (const block of blocks) {
+      await processBlock(block);
+    }
+  }
+
+  for (const tail of splitter.flushBlocks()) {
+    await processBlock(tail);
+  }
+
+  const trimmedFinal = fullContent.trim();
+  const abstained = isFullAbstentionText(trimmedFinal);
+
+  // Reconcile uncited prose sentences against verified citations in the same paragraph
+  // (common when smaller LLMs place [1] at the end of a multi-sentence paragraph).
+  if (!abstained) {
+    const paragraphCitedMap = new Map<number, Set<number>>();
+    for (const entry of processedUnits) {
+      if (
+        !entry.result.unverified &&
+        !entry.result.contradictsSource &&
+        entry.result.citedIndices.length > 0
+      ) {
+        let set = paragraphCitedMap.get(entry.paragraphId);
+        if (!set) {
+          set = new Set<number>();
+          paragraphCitedMap.set(entry.paragraphId, set);
+        }
+        for (const idx of entry.result.citedIndices) {
+          set.add(idx);
+        }
+      }
+    }
+
+    for (const entry of processedUnits) {
+      if (
+        !entry.result.unverified ||
+        entry.result.contradictsSource ||
+        entry.result.reason !== MISSING_CITATION_REASON
+      ) {
+        continue;
+      }
+      const paraIndices = paragraphCitedMap.get(entry.paragraphId);
+      if (!paraIndices || paraIndices.size === 0) continue;
+
+      const markerSuffix = [...paraIndices]
+        .sort((a, b) => a - b)
+        .map((idx) => `[${idx}]`)
+        .join('');
+      const reverified = await verifyLogicalUnit(
+        `${entry.block.text.trimEnd()} ${markerSuffix}`,
+        params.chunks,
+        {
+          skipNli: params.skipNli,
+          inCodeBlock: entry.block.inCodeBlock,
+          question: params.question,
+        }
+      );
+
+      if (!reverified.unverified && !reverified.contradictsSource) {
+        entry.result = {
+          ...reverified,
+          text: entry.result.text,
+        };
+      }
+    }
+  }
+
+  const citedSet = new Set<number>();
+  let anyUnverified = false;
+  let anyContradiction = false;
+  let nliUnavailable = false;
+  let contradictionReason: string | null = null;
+  let firstUnverifiedReason: string | null = null;
+  const flaggedClaims: FlaggedClaimDetail[] = [];
+
+  for (const { result: verified } of processedUnits) {
     for (const idx of verified.citedIndices) {
       citedSet.add(idx);
     }
@@ -1137,25 +1467,7 @@ export async function streamVerifiedRagAnswer(params: {
         citedIndices: verified.citedIndices,
       });
     }
-
-    await params.onUnit?.(verified);
-  };
-
-  for await (const delta of streamCompletion(messages, {
-    signal: params.signal,
-  })) {
-    const blocks = splitter.pushBlocks(delta);
-    for (const block of blocks) {
-      await processBlock(block);
-    }
   }
-
-  for (const tail of splitter.flushBlocks()) {
-    await processBlock(tail);
-  }
-
-  const trimmedFinal = fullContent.trim();
-  const abstained = isFullAbstentionText(trimmedFinal);
 
   const citedIndices = [...citedSet].sort((a, b) => a - b);
   const citations = abstained

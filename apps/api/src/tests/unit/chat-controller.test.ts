@@ -39,11 +39,16 @@ vi.mock('../../repositories/conversation.ts', () => ({
   touchConversation: mockTouchConversation,
   incrementDailyMessageUsage: mockIncrementDailyMessageUsage,
 }));
-vi.mock('../../prompts/rag.ts', () => ({
-  ABSTENTION_RESPONSE:
-    "I don't have enough information in your uploaded documents to answer this.",
-  rewriteFollowUpQuery: mockRewriteFollowUpQuery,
-}));
+vi.mock('../../prompts/rag.ts', async () => {
+  const actual =
+    await vi.importActual<typeof import('../../prompts/rag.ts')>(
+      '../../prompts/rag.ts'
+    );
+  return {
+    ...actual,
+    rewriteFollowUpQuery: mockRewriteFollowUpQuery,
+  };
+});
 vi.mock('../../services/retrieval.ts', () => ({
   retrieveContext: mockRetrieveContext,
 }));
@@ -251,6 +256,27 @@ describe('controllers/chat unit tests', () => {
     expect(abstainOut).toContain('event: abstained');
     expect(abstainOut).toContain('event: done');
     expect(abstainOut).toContain('"status":"completed"');
+
+    // 4. topic-specific retrieval abstention formats requested topic
+    const topicReq = {
+      user: { id: userId, email: 'a@example.com', createdAt: '2026-01-01T00:00:00.000Z' },
+      params: { id: convId },
+      body: { question: 'Is there any discussion about ViralLens?' },
+    } as unknown as Request;
+    mockClient.query.mockResolvedValueOnce({ rows: [{ id: convId }] });
+    mockRetrieveContext.mockResolvedValueOnce({
+      kind: 'abstain',
+      reason: 'Below threshold',
+      maxRerankScore: 0.1,
+      maxCosineSimilarity: 0.2,
+    });
+    const resTopicAbstain = createMockSseRes();
+    await chatHandler(topicReq, resTopicAbstain);
+    const topicAbstainOut = resTopicAbstain.chunks.join('');
+    expect(topicAbstainOut).toContain('event: abstained');
+    expect(topicAbstainOut).toContain(
+      "I couldn't find any mention of ViralLens in your uploaded documents."
+    );
   });
 
   it('emits error (not done) if Phase 3 persistence fails after streaming', async () => {

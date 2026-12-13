@@ -325,6 +325,50 @@ describe('AI services unit tests', () => {
       );
     });
 
+    it('uses reasoning_effort=none and omits extra_body for local Ollama qwen3 models', async () => {
+      mockEnv.LLM_AUTH_MODE = 'api-key';
+      mockEnv.LLM_BASE_URL = 'http://127.0.0.1:11434/v1';
+      mockEnv.LLM_MODEL = 'qwen3:4b';
+
+      mockCreateCompletion.mockResolvedValueOnce({
+        choices: [{ message: { content: 'Direct answer [1]' } }],
+      });
+      const out = await generateCompletion([
+        { role: 'user', content: 'Question?' },
+      ]);
+      expect(out).toBe('Direct answer [1]');
+
+      const genPayload = mockCreateCompletion.mock.calls[0]?.[0] as Record<
+        string,
+        unknown
+      >;
+      expect(genPayload.model).toBe('qwen3:4b');
+      expect(genPayload.reasoning_effort).toBe('none');
+      expect(genPayload.extra_body).toBeUndefined();
+
+      mockCreateCompletion.mockResolvedValueOnce(
+        (async function* () {
+          yield { choices: [{ delta: { content: 'Streamed' } }] };
+        })()
+      );
+      const parts: string[] = [];
+      for await (const delta of streamCompletion([
+        { role: 'user', content: 'Stream?' },
+      ])) {
+        parts.push(delta);
+      }
+      expect(parts).toEqual(['Streamed']);
+
+      const streamPayload = mockCreateCompletion.mock.calls[1]?.[0] as Record<
+        string,
+        unknown
+      >;
+      expect(streamPayload.model).toBe('qwen3:4b');
+      expect(streamPayload.stream).toBe(true);
+      expect(streamPayload.reasoning_effort).toBe('none');
+      expect(streamPayload.extra_body).toBeUndefined();
+    });
+
     it('forwards custom LlmCallOptions (timeoutMs, maxRetries, jsonMode, signal), omits Qwen extra_body for non-Qwen models, and skips empty stream deltas', async () => {
       mockEnv.LLM_MODEL = 'llama3.2:3b';
       const controller = new AbortController();

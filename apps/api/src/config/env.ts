@@ -186,7 +186,7 @@ if (!llmBaseUrl) {
 }
 
 const llmAuthMode = parsed.data.LLM_AUTH_MODE ?? (isProd ? 'gcp-iam' : 'api-key');
-const llmModel = parsed.data.LLM_MODEL ?? (isProd ? 'Qwen/Qwen3-8B' : 'qwen2.5:1.5b');
+const llmModel = parsed.data.LLM_MODEL ?? (isProd ? 'Qwen/Qwen3-8B' : 'qwen3:4b-instruct');
 const onnxPoolSize = parsed.data.ONNX_POOL_SIZE ?? (isProd ? 2 : 1);
 
 export const env: AppEnv = {

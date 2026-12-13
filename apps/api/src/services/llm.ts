@@ -34,11 +34,17 @@ async function createClient(options: LlmCallOptions = {}): Promise<OpenAI> {
   });
 }
 
-function buildExtraBody(): Record<string, unknown> | undefined {
-  if (env.LLM_MODEL.toLowerCase().includes('qwen3')) {
-    return { chat_template_kwargs: { enable_thinking: false } };
+function buildQwen3Params(): {
+  reasoning_effort?: 'none';
+  extra_body?: Record<string, unknown>;
+} {
+  if (!env.LLM_MODEL.toLowerCase().includes('qwen3')) {
+    return {};
   }
-  return undefined;
+  if (env.LLM_AUTH_MODE === 'gcp-iam') {
+    return { extra_body: { chat_template_kwargs: { enable_thinking: false } } };
+  }
+  return { reasoning_effort: 'none' };
 }
 
 /** Non-streaming completion (used for auto-summary, topics, and starter questions). */
@@ -47,7 +53,7 @@ export async function generateCompletion(
   options: LlmCallOptions = {}
 ): Promise<string> {
   const client = await createClient(options);
-  const extraBody = buildExtraBody();
+  const qwen3Params = buildQwen3Params();
 
   const completion = await client.chat.completions.create(
     {
@@ -56,7 +62,7 @@ export async function generateCompletion(
       max_tokens: options.maxTokens ?? env.LLM_MAX_TOKENS,
       temperature: options.temperature ?? 0.2,
       ...(options.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      ...(extraBody ? { extra_body: extraBody } : {}),
+      ...qwen3Params,
     } as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
     { signal: options.signal }
   );
@@ -70,7 +76,7 @@ export async function* streamCompletion(
   options: LlmCallOptions = {}
 ): AsyncGenerator<string> {
   const client = await createClient(options);
-  const extraBody = buildExtraBody();
+  const qwen3Params = buildQwen3Params();
 
   const stream = await client.chat.completions.create(
     {
@@ -79,7 +85,7 @@ export async function* streamCompletion(
       max_tokens: options.maxTokens ?? env.LLM_MAX_TOKENS,
       temperature: options.temperature ?? 0.2,
       stream: true,
-      ...(extraBody ? { extra_body: extraBody } : {}),
+      ...qwen3Params,
     } as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
     { signal: options.signal }
   );

@@ -11,7 +11,11 @@ import {
 import { logger } from '../config/logger.ts';
 import { withTenantDb } from '../db/tenant.ts';
 import { AppError } from '../errors/AppError.ts';
-import { ABSTENTION_RESPONSE, rewriteFollowUpQuery } from '../prompts/rag.ts';
+import {
+  ABSTENTION_RESPONSE,
+  formatRetrievalAbstentionMessage,
+  rewriteFollowUpQuery,
+} from '../prompts/rag.ts';
 import {
   getRecentActiveConversationTurns,
   incrementDailyMessageUsage,
@@ -311,10 +315,14 @@ export async function chatHandler(req: Request, res: Response): Promise<void> {
         abortController.signal
       );
     } else if (outcome.kind === 'abstain') {
-      const reasonText =
+      const fallbackText =
         outcome.reason && outcome.reason.trim().length > 0
           ? STREAM_ABSTENTION_MESSAGE
           : ABSTENTION_RESPONSE;
+      const reasonText = formatRetrievalAbstentionMessage(
+        question,
+        fallbackText
+      );
       const trace: DecisionTrace = {
         outcome: 'abstained',
         rewrittenQuery,

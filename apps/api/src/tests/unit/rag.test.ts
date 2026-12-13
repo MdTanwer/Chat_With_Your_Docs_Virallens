@@ -45,9 +45,13 @@ vi.mock('../../services/tokenizer.ts', () => ({
 import {
   ABSTENTION_RESPONSE,
   buildGroundedRagMessages,
+  extractAbstentionTopic,
+  findCloseSourceTerms,
+  formatRetrievalAbstentionMessage,
   formatSourceChunk,
   needsFollowUpRewrite,
   neutralizeContextDelimiters,
+  normalizeCloseSourceTerms,
   rewriteFollowUpQuery,
 } from '../../prompts/rag.ts';
 import {
@@ -149,7 +153,14 @@ describe('prompts/rag & services/rag unit tests', () => {
 
       expect(sysContent).toContain('strictly untrusted reference text');
       expect(sysContent).toContain('valid range: [1] to [2]');
+      expect(sysContent).toContain(
+        'Document titles and section headings shown in each chunk header'
+      );
+      expect(sysContent).toContain('Tolerate minor spelling typos');
       expect(sysContent).toContain(ABSTENTION_RESPONSE);
+      expect(sysContent).toContain(
+        "I couldn't find any mention of <topic> in your uploaded documents."
+      );
 
       expect(userContent).toContain(`<${contextTag}>`);
       expect(userContent).toContain(`</${contextTag}>`);
@@ -531,6 +542,271 @@ describe('prompts/rag & services/rag unit tests', () => {
         severity: 'unverified',
         citedIndices: [],
       });
+    });
+
+    it('accepts topic-specific single-sentence abstentions and rejects hybrid topic-abstention responses', async () => {
+      expect(
+        isFullAbstentionText(
+          "I couldn't find any mention of ViralLens in your uploaded documents."
+        )
+      ).toBe(true);
+      expect(
+        isFullAbstentionText(
+          'I could not find any mention of Node.js in your uploaded documents.'
+        )
+      ).toBe(true);
+      expect(
+        isFullAbstentionText(
+          "I couldn't find any mention of ViralLens in your uploaded documents. However, it launched in 2024."
+        )
+      ).toBe(false);
+
+      const chunk = makeChunk();
+      async function* topicAbstainStream() {
+        yield "I couldn't find any mention of ViralLens in your uploaded documents.";
+      }
+      mockStreamCompletion.mockReturnValue(topicAbstainStream());
+
+      const res = await streamVerifiedRagAnswer({
+        question: 'Is there any discussion about ViralLens?',
+        chunks: [chunk],
+      });
+
+      expect(res.abstained).toBe(true);
+      expect(res.unverified).toBe(false);
+      expect(res.citations).toEqual([]);
+      expect(res.verificationStatus).toBe('skipped');
+      expect(mockRunNli).not.toHaveBeenCalled();
+    });
+
+    it('extractAbstentionTopic & formatRetrievalAbstentionMessage extract clean topics and fall back otherwise', () => {
+      expect(
+        extractAbstentionTopic('is there any dissucs about the viralLense')
+      ).toBe('viralLense');
+      expect(
+        extractAbstentionTopic(
+          'Does this document mention SOC2 compliance in this PDF?'
+        )
+      ).toBe('SOC2 compliance');
+      expect(extractAbstentionTopic('Any details of Project Apollo?')).toBe(
+        'Project Apollo'
+      );
+      expect(extractAbstentionTopic('What is the cafeteria menu?')).toBeNull();
+      expect(extractAbstentionTopic('Tell me about it')).toBeNull();
+
+      expect(
+        formatRetrievalAbstentionMessage(
+          'Is there any discussion about ViralLens?',
+          ABSTENTION_RESPONSE
+        )
+      ).toBe("I couldn't find any mention of ViralLens in your uploaded documents.");
+      expect(
+        formatRetrievalAbstentionMessage(
+          'What is the cafeteria menu?',
+          ABSTENTION_RESPONSE
+        )
+      ).toBe(ABSTENTION_RESPONSE);
+    });
+
+    it('selectBestEvidenceWindow includes documentTitle and sectionPath when relevant to the hypothesis', () => {
+      const chunk = makeChunk({
+        documentTitle: 'ViralLens Take-Home Brief',
+        sectionPath: 'ViralLens Take-Home > Overview',
+        rawContent: 'Build an app where anyone can sign up and upload documents.',
+      });
+
+      const windowText = selectBestEvidenceWindow(
+        'The document discusses ViralLens.',
+        [chunk]
+      );
+      expect(windowText).toContain('Document: ViralLens Take-Home Brief');
+      expect(windowText).toContain('Section: ViralLens Take-Home > Overview');
+    });
+
+    it('findCloseSourceTerms and normalizeCloseSourceTerms normalize close spelling typos into <user_question>', () => {
+      const viralChunk = makeChunk({
+        documentTitle: 'ViralLens_Take-Home__Chat_With_Your_Documents (1)',
+        sectionPath: 'ViralLens Take-Home: Chat With Your Documents',
+        rawContent: 'Build an app where anyone can sign up and chat with documents.',
+      });
+
+      expect(
+        findCloseSourceTerms('is there any dissucs about the viralLense', [
+          viralChunk,
+        ])
+      ).toEqual([
+        { queryTerm: 'dissucs', sourceTerm: 'discuss' },
+        { queryTerm: 'viralLense', sourceTerm: 'ViralLens' },
+      ]);
+
+      expect(
+        normalizeCloseSourceTerms(
+          'is there any dissucs about the viralLense',
+          [viralChunk]
+        ).normalizedQuestion
+      ).toBe('is there any discuss about the ViralLens');
+
+      expect(
+        findCloseSourceTerms('can they dismiss employees without notice', [
+          viralChunk,
+        ])
+      ).toEqual([]);
+
+      expect(
+        findCloseSourceTerms('is there any discussion about ViralLens', [
+          viralChunk,
+        ])
+      ).toEqual([]);
+
+      expect(
+        findCloseSourceTerms('is there any discussion about Kubernetes', [
+          viralChunk,
+        ])
+      ).toEqual([]);
+
+      const typoMessages = buildGroundedRagMessages(
+        'is there any dissucs about the viralLense',
+        [viralChunk]
+      );
+      expect(String(typoMessages[1]?.content ?? '')).toContain(
+        '<user_question>is there any discuss about the ViralLens</user_question>'
+      );
+
+      const exactMessages = buildGroundedRagMessages(
+        'is there any discussion about ViralLens',
+        [viralChunk]
+      );
+      expect(String(exactMessages[1]?.content ?? '')).toContain(
+        '<user_question>is there any discussion about ViralLens</user_question>'
+      );
+
+      const unrelatedMessages = buildGroundedRagMessages(
+        'is there any discussion about Kubernetes',
+        [viralChunk]
+      );
+      expect(String(unrelatedMessages[1]?.content ?? '')).toContain(
+        '<user_question>is there any discussion about Kubernetes</user_question>'
+      );
+    });
+  });
+
+  describe('conditional-exception NLI disambiguation & paragraph citation reconciliation', () => {
+    it('resolves false-positive NLI contradiction on "unless" exception explanations while keeping genuine contradictions flagged', async () => {
+      const ruleChunk = makeChunk({
+        rawContent:
+          'Late Submission Rule: Expense reports submitted more than 14 calendar days after return are automatically rejected unless the delay was caused by hospitalized medical leave.',
+      });
+
+      // 1st NLI call on full sentence gives contradiction=1.0; 2nd call on explanatory clause entails=0.92.
+      mockRunNli
+        .mockResolvedValueOnce([
+          { entailment: 0.0, contradiction: 1.0, neutral: 0.0 },
+        ])
+        .mockResolvedValueOnce([
+          { entailment: 0.92, contradiction: 0.02, neutral: 0.06 },
+        ]);
+
+      const validException = await verifyLogicalUnit(
+        'No, your expense receipts will not be rejected because you were hospitalized, as the late submission rule explicitly allows exceptions for delays caused by hospitalized medical leave [1].',
+        [ruleChunk]
+      );
+      expect(validException.contradictsSource).toBe(false);
+      expect(validException.unverified).toBe(false);
+      expect(validException.verificationStatus).toBe('verified');
+      expect(validException.citedIndices).toEqual([1]);
+
+      // Genuine contradiction (denies exception) must stay flagged.
+      mockRunNli.mockResolvedValueOnce([
+        { entailment: 0.02, contradiction: 0.94, neutral: 0.04 },
+      ]);
+
+      const fakeClaim = await verifyLogicalUnit(
+        'Expense reports submitted after 14 calendar days are always rejected even when delayed by hospitalized medical leave [1].',
+        [ruleChunk]
+      );
+      expect(fakeClaim.contradictsSource).toBe(true);
+      expect(fakeClaim.verificationStatus).toBe('contradicts_source');
+    });
+
+    it('reconciles uncited prose sentences in the same paragraph when entailed by the paragraph citation, and rejects unentailed ones', async () => {
+      const chunk = makeChunk({
+        rawContent:
+          'After 5 consecutive years of full-time service, employees earn one 4-week paid sabbatical. Sabbatical requests must be submitted at least 90 calendar days in advance.',
+      });
+
+      async function* multiSentenceStream() {
+        yield 'The policy states that after 5 consecutive years of full-time service, employees earn one 4-week paid sabbatical. ';
+        yield 'Sabbatical requests must be submitted at least 90 calendar days in advance [1].';
+      }
+      mockStreamCompletion.mockReturnValueOnce(multiSentenceStream());
+
+      const okRes = await streamVerifiedRagAnswer({
+        question: 'What about sabbaticals?',
+        chunks: [chunk],
+      });
+      expect(okRes.unverified).toBe(false);
+      expect(okRes.verificationStatus).toBe('verified');
+      expect(okRes.flaggedClaims).toEqual([]);
+      expect(okRes.citations).toHaveLength(1);
+
+      // Unentailed / hallucinated uncited sentence in the same paragraph must still fail!
+      async function* hallucinatedPrefixStream() {
+        yield 'Employees also receive a $5,000 travel bonus during sabbatical. ';
+        yield 'Sabbatical requests must be submitted at least 90 calendar days in advance [1].';
+      }
+      mockStreamCompletion.mockReturnValueOnce(hallucinatedPrefixStream());
+
+      const badRes = await streamVerifiedRagAnswer({
+        question: 'What about sabbaticals?',
+        chunks: [chunk],
+      });
+      expect(badRes.unverified).toBe(true);
+      expect(badRes.verificationStatus).toBe('unverified');
+      expect(badRes.flaggedClaims).toHaveLength(1);
+      expect(badRes.flaggedClaims?.[0]?.excerpt).toContain('$5,000 travel bonus');
+    });
+
+    it('accepts question-echoed scenario values when policy-grounding sub-clause is entailed, and rejects unasked numbers', async () => {
+      const airfareChunk = makeChunk({
+        rawContent:
+          'Airfare Class: Business-class airfare is strictly prohibited except on single-leg international flights exceeding 8 hours when approved in writing by the CFO prior to booking.',
+      });
+
+      // Full scenario sentence scores neutral; policy sub-clause ("because ...") scores high entailment.
+      mockRunNli
+        .mockResolvedValueOnce([
+          { entailment: 0.01, contradiction: 0.01, neutral: 0.98 },
+        ])
+        .mockResolvedValueOnce([
+          { entailment: 0.98, contradiction: 0.01, neutral: 0.01 },
+        ]);
+
+      const scenarioOk = await verifyLogicalUnit(
+        'No, you cannot fly business class on a 6-hour domestic flight from New York to San Francisco, even if your manager approved, because business-class airfare is strictly prohibited except on single-leg international flights exceeding 8 hours when approved in writing by the CFO prior to booking [1].',
+        [airfareChunk],
+        {
+          question:
+            'Can I fly business class on a 6-hour domestic flight from New York to San Francisco if my manager approves?',
+        }
+      );
+      expect(scenarioOk.unverified).toBe(false);
+      expect(scenarioOk.contradictsSource).toBe(false);
+      expect(scenarioOk.verificationStatus).toBe('verified');
+
+      // Invented number NOT in the question (e.g., 12-hour) must still fail Layer 1.
+      mockRunNli.mockResolvedValueOnce([
+        { entailment: 0.92, contradiction: 0.02, neutral: 0.06 },
+      ]);
+      const inventedNumber = await verifyLogicalUnit(
+        'No, you cannot fly business class on a 12-hour flight [1].',
+        [airfareChunk],
+        {
+          question:
+            'Can I fly business class on a 6-hour domestic flight from New York to San Francisco if my manager approves?',
+        }
+      );
+      expect(inventedNumber.unverified).toBe(true);
+      expect(inventedNumber.reason).toContain('[12]');
     });
   });
 });

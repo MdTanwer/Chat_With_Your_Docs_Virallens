@@ -270,6 +270,13 @@ describe('/api/conversations integration', () => {
         conversationId: convId,
         userId: userAId,
         role: 'assistant',
+        content: "I don't have enough information in your uploaded documents to answer this.",
+        abstained: true,
+      });
+      await insertConversationMessage(client, {
+        conversationId: convId,
+        userId: userAId,
+        role: 'assistant',
         content: 'Second live answer',
       });
 

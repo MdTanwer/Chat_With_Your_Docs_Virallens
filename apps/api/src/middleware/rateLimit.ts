@@ -14,6 +14,7 @@ function createAuthRateLimiter(keyGenerator: (req: Parameters<typeof rateLimit>[
     max: env.AUTH_RATE_LIMIT_MAX,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    skip: () => env.NODE_ENV === 'development', // Temporary: disable auth rate limiting in dev
     keyGenerator,
     handler: (_req, _res, next) => {
       next(

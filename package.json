@@ -19,7 +19,7 @@
     "docling:down": "docker compose -f compose/docling.yml down",
     "ai:up": "docker compose -f compose/ollama.yml up -d --wait",
     "ai:down": "docker compose -f compose/ollama.yml down",
-    "ai:pull": "docker compose -f compose/ollama.yml exec -T ollama ollama pull qwen2.5:1.5b",
+    "ai:pull": "docker compose -f compose/ollama.yml exec -T ollama ollama pull qwen3:4b-instruct",
     "db:up": "docker compose -f compose/postgres.yml up -d --wait",
     "db:down": "docker compose -f compose/postgres.yml down",
     "db:migrate": "pnpm --filter @repo/api db:migrate",

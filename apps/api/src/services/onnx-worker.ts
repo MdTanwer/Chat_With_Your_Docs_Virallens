@@ -51,7 +51,9 @@ function getReranker() {
   if (!rerankerPromise) {
     rerankerPromise = Promise.all([
       AutoTokenizer.from_pretrained(config.rerankerModel),
-      AutoModelForSequenceClassification.from_pretrained(config.rerankerModel),
+      AutoModelForSequenceClassification.from_pretrained(config.rerankerModel, {
+        dtype: 'q8',
+      }),
     ]).then(([tokenizer, model]) => ({ tokenizer, model }));
   }
   return rerankerPromise;
@@ -61,7 +63,9 @@ function getNli() {
   if (!nliPromise) {
     nliPromise = Promise.all([
       AutoTokenizer.from_pretrained(config.nliModel),
-      AutoModelForSequenceClassification.from_pretrained(config.nliModel),
+      AutoModelForSequenceClassification.from_pretrained(config.nliModel, {
+        dtype: 'q8',
+      }),
     ]).then(([tokenizer, model]) => ({ tokenizer, model }));
   }
   return nliPromise;

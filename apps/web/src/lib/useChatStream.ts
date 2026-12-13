@@ -231,7 +231,11 @@ export function useChatStream() {
             verificationReason:
               typeof parsed.verificationReason === 'string'
                 ? parsed.verificationReason
-                : msg.verificationReason,
+                : kind === 'done' &&
+                    parsed.unverified === false &&
+                    parsed.contradictsSource === false
+                  ? undefined
+                  : msg.verificationReason,
             isAutoSummary:
               typeof parsed.isAutoSummary === 'boolean'
                 ? parsed.isAutoSummary
